@@ -284,15 +284,15 @@ flowchart TD
   - **Dependencies:** M5 birthday messaging service.
   - **Verification:** Verified via [`tests/integration/run_jobs_observability_test.js`](../../medixmart-backend/tests/integration/run_jobs_observability_test.js): Admin `GET /api/jobs/status`, `job_execution_logs` persistence, production `/api/test/*` blocking, same-day duplicate birthday constraint (`23505`), and graceful shutdown drain pass 5/5 assertions.
 
-- [ ] **M1-W6-03: Implement Basic Administration APIs (+)**
-  - **Deliverable:** Administrative user management and settings endpoints in `src/controllers/adminController.js`.
+- [x] **M1-W6-03: Implement Basic Administration APIs (+)**
+  - **Deliverable:** Administrative user management, system settings, and audit log endpoints in [`src/controllers/adminController.js`](../../medixmart-backend/src/controllers/adminController.js), routes in [`src/routes/admin.routes.js`](../../medixmart-backend/src/routes/admin.routes.js), and schema migration [`src/sql/08_create_admin_settings_and_audit_logs.sql`](../../medixmart-backend/src/sql/08_create_admin_settings_and_audit_logs.sql).
   - **Action Items:**
-    - Implement `GET /api/admin/users`, `POST /api/admin/users`, `PUT /api/admin/users/:id`, `PATCH /api/admin/users/:id/disable`.
-    - Enforce business constraint: prevent disabling or demoting the final usable active Administrator.
-    - Implement `GET /api/admin/settings` and `PUT /api/admin/settings` (pharmacy metadata, reorder thresholds, alert windows).
-    - Record administrative actions in audit log without saving passwords or token secrets.
+    - [x] Implement `GET /api/admin/users`, `POST /api/admin/users`, `PUT /api/admin/users/:id`, and `PATCH /api/admin/users/:id/disable` with bcrypt password hashing, `token_version` invalidation, and `password_hash` exclusion.
+    - [x] Enforce business constraint: prevent disabling or demoting the final usable active Administrator (`403 AUTH_LAST_ADMIN_PROTECTED`).
+    - [x] Implement `GET /api/admin/settings` and `PUT /api/admin/settings` (pharmacy metadata, `default_reorder_level`, `expiry_alert_months`, `currency_code`).
+    - [x] Record all administrative actions in `admin_audit_logs` (`GET /api/admin/audit-logs`), explicitly stripping passwords, hashes, and token secrets.
   - **Dependencies:** M2 admin screen; M6 QA.
-  - **Verification:** Admin can manage users and settings; non-admin blocked (403); last admin cannot be deactivated.
+  - **Verification:** Verified via [`tests/integration/run_admin_api_test.js`](../../medixmart-backend/tests/integration/run_admin_api_test.js): Admin user CRUD, session revocation on disable, last-admin self-lockout protection, settings validation, audit log sanitization, and Pharmacist RBAC block (403) pass 6/6 assertions. All 14 backend test suites pass.
 
 ---
 
