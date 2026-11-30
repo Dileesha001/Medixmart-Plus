@@ -263,16 +263,16 @@ flowchart TD
 ### Week 6: Low-Stock Alerts, Job Observability & Admin APIs
 *Target Milestone: Real-time low-stock alerts, background job verification, and administrative user/settings endpoints.*
 
-- [ ] **M1-W6-01: Generate Low-Stock Alerts After Sales**
-  - **Deliverable:** Post-sale low-stock calculation and alert trigger/service.
+- [x] **M1-W6-01: Generate Low-Stock Alerts After Sales**
+  - **Deliverable:** Post-sale low-stock calculation SQL engine and triggers in [`src/sql/06_create_low_stock_alert_function.sql`](../../medixmart-backend/src/sql/06_create_low_stock_alert_function.sql), service integration in [`src/services/alert.service.js`](../../medixmart-backend/src/services/alert.service.js), and admin scan endpoint `POST /api/alerts/generate-low-stock` in [`src/routes/alert.routes.js`](../../medixmart-backend/src/routes/alert.routes.js).
   - **Action Items:**
-    - Implement service or database trigger `check_low_stock(medicine_id)` invoked after stock deduction.
-    - Calculate available stock: `SUM(quantity)` for all non-expired, sellable batches.
-    - Compare total available stock with `medicines.reorder_level`.
-    - If `total_stock <= reorder_level`, create a single active `low_stock` alert.
-    - Implement resolution/auto-dismissal logic when replenishment raises stock above reorder level.
+    - [x] Implement stored procedure `check_low_stock(p_medicine_id)` and database triggers (`trg_check_low_stock_after_batch_change`, `trg_check_low_stock_after_medicine_change`) executing atomically inside sales/batch transactions.
+    - [x] Calculate available stock: `SUM(current_quantity)` across all non-expired (`expiry_date >= CURRENT_DATE`), active, sellable batches.
+    - [x] Compare total available stock with `medicines.reorder_level`.
+    - [x] If `total_stock <= reorder_level`, create a single idempotent active `low_stock` alert (`warning` when > 0, escalating in-place to `danger` Out of Stock when = 0).
+    - [x] Implement automatic resolution (`is_resolved = TRUE`, `resolved_at`) when replenishment raises sellable stock above `reorder_level` or when medicine is deactivated.
   - **Dependencies:** M4 sales engine; M3 alerts table.
-  - **Verification:** Sale reducing medicine stock below reorder level creates low-stock alert; stock receipt resolves it.
+  - **Verification:** Verified via [`tests/integration/run_low_stock_alert_test.js`](../../medixmart-backend/tests/integration/run_low_stock_alert_test.js): Post-sale low-stock creation, idempotent escalation to Out-of-Stock, transaction rollback safety, expired batch exclusion, auto-resolution on replenishment, and Admin RBAC pass 7/7 assertions.
 
 - [x] **M1-W6-02: Verify Scheduled Jobs and Observability**
   - **Deliverable:** Central job registry & observability in [`src/jobs/index.js`](../../medixmart-backend/src/jobs/index.js), audit & duplicate-greeting guard migration in [`src/sql/07_create_job_observability_and_birthday_guard.sql`](../../medixmart-backend/src/sql/07_create_job_observability_and_birthday_guard.sql), production `/api/test/*` guard in [`src/middleware/devOnly.js`](../../medixmart-backend/src/middleware/devOnly.js), Admin status endpoint `GET /api/jobs/status` in [`src/routes/job.routes.js`](../../medixmart-backend/src/routes/job.routes.js), upgraded graceful shutdown in [`src/server.js`](../../medixmart-backend/src/server.js), and architectural review in [`docs/architecture/scheduled-jobs-observability-review.md`](../architecture/scheduled-jobs-observability-review.md).

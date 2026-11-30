@@ -24,5 +24,8 @@ router.patch('/:id/resolve', asyncHandler(alertController.resolveAlert));
 // POST /api/alerts/generate-expiry - Trigger expiry calculation engine (Admin only)
 router.post('/generate-expiry', requireRole('admin'), asyncHandler(alertController.runExpiryEngine));
 
+// POST /api/alerts/generate-low-stock - Trigger low-stock alert scan (Admin only)
+router.post('/generate-low-stock', requireRole('admin'), asyncHandler(alertController.runLowStockEngine));
+
 module.exports = router;
 

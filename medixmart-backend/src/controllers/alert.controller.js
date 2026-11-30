@@ -95,10 +95,29 @@ const runExpiryEngine = async (req, res) => {
   }, {}, 200);
 };
 
+/**
+ * Trigger a full-catalog low-stock alert scan on-demand.
+ * POST /api/alerts/generate-low-stock
+ * Admin only.
+ */
+const runLowStockEngine = async (req, res) => {
+  const result = await alertService.generateLowStockAlerts();
+
+  return successResponse(res, {
+    message: 'Low-stock alert engine executed successfully.',
+    stats: {
+      medicines_checked: result.medicines_checked,
+      low_stock_alerts_created: result.low_stock_alerts_created,
+      low_stock_alerts_resolved: result.low_stock_alerts_resolved
+    }
+  }, {}, 200);
+};
+
 module.exports = {
   listAlerts,
   getAlertSummary,
   resolveAlert,
-  runExpiryEngine
+  runExpiryEngine,
+  runLowStockEngine
 };
 
