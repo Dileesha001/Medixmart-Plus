@@ -13,6 +13,8 @@ const categoryRoutes = require('./routes/category.routes');
 const medicineRoutes = require('./routes/medicine.routes');
 const alertRoutes = require('./routes/alert.routes');
 const saleRoutes = require('./routes/sale.routes');
+const jobRoutes = require('./routes/job.routes');
+const devOnly = require('./middleware/devOnly');
 const notFoundHandler = require('./middleware/notFound');
 const errorHandler = require('./middleware/error');
 
@@ -119,6 +121,10 @@ app.use('/api/categories', categoryRoutes);
 app.use('/api/medicines', medicineRoutes);
 app.use('/api/alerts', alertRoutes);
 app.use('/api/sales', saleRoutes);
+app.use('/api/jobs', jobRoutes);
+
+// Guard any development/test endpoints (/api/test/*) against production exposure
+app.use('/api/test', devOnly);
 
 // 404 Catch-All Handler
 app.use(notFoundHandler);

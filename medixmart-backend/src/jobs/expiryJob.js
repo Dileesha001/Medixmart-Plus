@@ -11,6 +11,7 @@
 const cron = require('node-cron');
 const alertService = require('../services/alert.service');
 const config = require('../config/environment');
+const db = require('../config/db');
 
 let isRunning = false;
 let cronTask = null;
@@ -47,6 +48,17 @@ const executeExpiryCheck = async (triggerSource = 'cron') => {
     console.log(`            - Near-expiry warnings created: ${stats.warning_alerts_created}`);
     console.log(`            - Depleted/graduated alerts auto-resolved: ${stats.alerts_auto_resolved}`);
 
+    // Persist audit telemetry (non-fatal)
+    try {
+      await db.query(
+        `INSERT INTO job_execution_logs (job_name, trigger_source, status, summary, duration_ms, completed_at)
+         VALUES ($1, $2, 'success', $3::jsonb, $4, CURRENT_TIMESTAMP)`,
+        ['expiryJob', triggerSource, JSON.stringify(stats), durationMs]
+      );
+    } catch (_) {
+      // Ignore if audit log table is unavailable
+    }
+
     return {
       success: true,
       triggerSource,
@@ -58,6 +70,16 @@ const executeExpiryCheck = async (triggerSource = 'cron') => {
     const durationMs = Date.now() - startTime;
     lastRunStatus = 'failed';
     console.error(`[JOB:EXPIRY ERROR] Failed during expiry check (${durationMs}ms):`, err.message);
+
+    try {
+      await db.query(
+        `INSERT INTO job_execution_logs (job_name, trigger_source, status, error_message, duration_ms, completed_at)
+         VALUES ($1, $2, 'failed', $3, $4, CURRENT_TIMESTAMP)`,
+        ['expiryJob', triggerSource, err.message, durationMs]
+      );
+    } catch (_) {
+      // Ignore if audit log table is unavailable
+    }
 
     return {
       success: false,
