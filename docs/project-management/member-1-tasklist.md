@@ -274,15 +274,15 @@ flowchart TD
   - **Dependencies:** M4 sales engine; M3 alerts table.
   - **Verification:** Sale reducing medicine stock below reorder level creates low-stock alert; stock receipt resolves it.
 
-- [ ] **M1-W6-02: Verify Scheduled Jobs and Observability**
-  - **Deliverable:** Complete audit and verification of all background jobs.
+- [x] **M1-W6-02: Verify Scheduled Jobs and Observability**
+  - **Deliverable:** Central job registry & observability in [`src/jobs/index.js`](../../medixmart-backend/src/jobs/index.js), audit & duplicate-greeting guard migration in [`src/sql/07_create_job_observability_and_birthday_guard.sql`](../../medixmart-backend/src/sql/07_create_job_observability_and_birthday_guard.sql), production `/api/test/*` guard in [`src/middleware/devOnly.js`](../../medixmart-backend/src/middleware/devOnly.js), Admin status endpoint `GET /api/jobs/status` in [`src/routes/job.routes.js`](../../medixmart-backend/src/routes/job.routes.js), upgraded graceful shutdown in [`src/server.js`](../../medixmart-backend/src/server.js), and architectural review in [`docs/architecture/scheduled-jobs-observability-review.md`](../architecture/scheduled-jobs-observability-review.md).
   - **Action Items:**
-    - Review Member 5's daily birthday messaging job (`src/jobs/birthdayJob.js`).
-    - Verify duplicate messaging prevention: ensure a customer never receives two birthday greetings on the same date.
-    - Disable or restrict development messaging test endpoints (`/api/test/send-birthday`) in production mode.
-    - Implement graceful shutdown handler (`SIGTERM`, `SIGINT`): pause scheduled jobs, stop accepting new HTTP requests, drain database pool.
+    - [x] Establish central `jobManager` lifecycle registry (`startAll`, `stopAll`, `waitForIdle`, `getObservabilityReport`) and `job_execution_logs` audit table for `expiryJob` and Member 5's `birthdayJob`.
+    - [x] Enforce database-level duplicate messaging prevention via `customer_message_logs` (`UNIQUE (customer_id, message_type, sent_date)`) so a customer never receives two birthday greetings on the same date.
+    - [x] Block development/test endpoints (`/api/test/*`, including `/api/test/send-birthday`) in production mode (`NODE_ENV=production`) via `devOnly` middleware (`403 DEV_ENDPOINT_DISABLED`).
+    - [x] Upgrade graceful shutdown handler (`SIGTERM`, `SIGINT`): idempotent guard, pause scheduled jobs, stop accepting new HTTP requests, drain in-flight background jobs (`waitForIdle`), and drain database pool cleanly.
   - **Dependencies:** M5 birthday messaging service.
-  - **Verification:** Server restarts gracefully without abrupt connection drops or corrupted job runs.
+  - **Verification:** Verified via [`tests/integration/run_jobs_observability_test.js`](../../medixmart-backend/tests/integration/run_jobs_observability_test.js): Admin `GET /api/jobs/status`, `job_execution_logs` persistence, production `/api/test/*` blocking, same-day duplicate birthday constraint (`23505`), and graceful shutdown drain pass 5/5 assertions.
 
 - [ ] **M1-W6-03: Implement Basic Administration APIs (+)**
   - **Deliverable:** Administrative user management and settings endpoints in `src/controllers/adminController.js`.
