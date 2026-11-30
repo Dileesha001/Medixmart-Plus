@@ -20,6 +20,28 @@ const generateExpiryAlerts = async (monthsAhead) => {
 };
 
 /**
+ * Check and reconcile low-stock alert state for a single medicine.
+ * Accepts an optional pg PoolClient to participate in an active transaction.
+ * @param {number} medicineId
+ * @param {import('pg').PoolClient} [client]
+ * @returns {Promise<{ medicine_id: number, available_stock: number, reorder_level: number, alert_created: boolean, alert_resolved: boolean } | null>}
+ */
+const checkLowStockForMedicine = async (medicineId, client = null) => {
+  const executor = client || db;
+  const result = await executor.query('SELECT * FROM check_low_stock($1)', [medicineId]);
+  return result.rows[0] || null;
+};
+
+/**
+ * Execute a full-catalog low-stock scan across all medicines.
+ * @returns {Promise<{ medicines_checked: number, low_stock_alerts_created: number, low_stock_alerts_resolved: number }>}
+ */
+const generateLowStockAlerts = async () => {
+  const result = await db.query('SELECT * FROM generate_low_stock_alerts()');
+  return result.rows[0];
+};
+
+/**
  * Retrieve active or historical alerts with optional filtering.
  * @param {object} [filters]
  * @param {boolean} [filters.is_resolved=false]
@@ -148,6 +170,8 @@ const getAlertSummary = async () => {
 
 module.exports = {
   generateExpiryAlerts,
+  checkLowStockForMedicine,
+  generateLowStockAlerts,
   getAlerts,
   resolveAlert,
   getAlertSummary

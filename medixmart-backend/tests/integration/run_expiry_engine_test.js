@@ -70,10 +70,10 @@ async function runExpiryEngineTests() {
     );
     const medicineId = medRes.rows[0].id;
 
-    // Clear alerts, sale_items, and batches for fresh, isolated assertions
-    await db.query("DELETE FROM alerts");
+    // Clear sale_items, batches, and alerts for fresh, isolated assertions
     await db.query("DELETE FROM sale_items");
     await db.query("DELETE FROM batches");
+    await db.query("DELETE FROM alerts");
 
     // Batch A: Expired (10 days ago), quantity 50
     const batchARes = await db.query(
@@ -123,9 +123,9 @@ async function runExpiryEngineTests() {
     assert.strictEqual(firstRun.expired_alerts_created, 1, 'Should create exactly 1 expired alert for Batch A');
     assert.strictEqual(firstRun.warning_alerts_created, 1, 'Should create exactly 1 warning alert for Batch B');
 
-    // Verify created alerts in DB
+    // Verify created expiry alerts in DB
     const activeAlerts = await db.query(
-      "SELECT id, alert_type, severity, reference_id FROM alerts WHERE is_resolved = FALSE ORDER BY alert_type"
+      "SELECT id, alert_type, severity, reference_id FROM alerts WHERE is_resolved = FALSE AND alert_type IN ('expired', 'expiry_warning') ORDER BY alert_type"
     );
     assert.strictEqual(activeAlerts.rows.length, 2, 'Exactly 2 active alerts must exist');
     assert.strictEqual(activeAlerts.rows[0].alert_type, 'expired');
@@ -145,7 +145,9 @@ async function runExpiryEngineTests() {
     assert.strictEqual(secondRun.expired_alerts_created, 0, 'Must NOT create duplicate expired alerts');
     assert.strictEqual(secondRun.warning_alerts_created, 0, 'Must NOT create duplicate warning alerts');
 
-    const totalActiveRes = await db.query("SELECT COUNT(*)::int AS count FROM alerts WHERE is_resolved = FALSE");
+    const totalActiveRes = await db.query(
+      "SELECT COUNT(*)::int AS count FROM alerts WHERE is_resolved = FALSE AND alert_type IN ('expired', 'expiry_warning')"
+    );
     assert.strictEqual(totalActiveRes.rows[0].count, 2, 'Total active alerts must remain unchanged at 2');
     console.log('      Passed: Engine is strictly idempotent. No duplicate alerts created.');
 
