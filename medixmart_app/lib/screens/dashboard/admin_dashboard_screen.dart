@@ -9,6 +9,7 @@ import '../../models/dashboard_models.dart';
 import '../../providers/alert_provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/dashboard_provider.dart';
+import '../../providers/pos_provider.dart';
 import '../../utils/formatters.dart';
 import '../../widgets/alert_feed_item.dart';
 import '../../widgets/brand_emblem.dart';
@@ -21,6 +22,7 @@ import '../../widgets/sidebar_nav_item.dart';
 import '../administration/staff_security_screen.dart';
 import '../alerts/alerts_screen.dart';
 import '../medicines/medicines_screen.dart';
+import '../pos/pos_screen.dart';
 
 /// Responsive width breakpoints for the Medixmart Plus Admin Dashboard.
 abstract final class _DashboardBreakpoints {
@@ -114,12 +116,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       Navigator.of(context).maybePop();
     }
     if (item.id == 'dashboard' ||
+        item.id == 'checkout' ||
         item.id == 'medicines' ||
         item.id == 'alerts') {
       context.read<DashboardProvider>().selectNavItem(item.id);
       return;
     }
     _showWorkflowFeedback(context, '${item.label} module is coming soon.');
+  }
+
+  void _openPosCheckout({PosWorkspaceTab tab = PosWorkspaceTab.checkout}) {
+    context.read<PosProvider?>()?.setActiveTab(tab);
+    context.read<DashboardProvider>().selectNavItem('checkout');
   }
 
   void _openAlertsWithFilter(AlertType type) {
@@ -148,7 +156,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             constraints.maxWidth >= _DashboardBreakpoints.desktopSidebar;
 
         final Widget mainArea;
-        if (selectedNavId == 'medicines') {
+        if (selectedNavId == 'checkout') {
+          mainArea = PosScreen(
+            showMenuButton: !showPermanentSidebar,
+            onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+          );
+        } else if (selectedNavId == 'medicines') {
           mainArea = MedicinesScreen(
             showMenuButton: !showPermanentSidebar,
             onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
@@ -175,14 +188,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             showMenuButton: !showPermanentSidebar,
             showAddMedicine: showAddMedicine,
             onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-            onNewSale: () => _showWorkflowFeedback(
-              context,
-              'Opening POS Checkout for New Sale...',
-            ),
+            onNewSale: () => _openPosCheckout(tab: PosWorkspaceTab.checkout),
             onViewAllAlerts: () =>
                 context.read<DashboardProvider>().selectNavItem('alerts'),
             onKpiTap: (metric) {
-              if (metric == KpiMetricType.lowStock) {
+              if (metric == KpiMetricType.todaySales) {
+                _openPosCheckout(tab: PosWorkspaceTab.history);
+              } else if (metric == KpiMetricType.lowStock) {
                 _openAlertsWithFilter(AlertType.lowStock);
               } else if (metric == KpiMetricType.expiring7M) {
                 _openAlertsWithFilter(AlertType.expiryWarning);

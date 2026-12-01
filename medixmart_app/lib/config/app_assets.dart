@@ -43,4 +43,7 @@ abstract final class AppAssets {
   static const String iconCheckKpi = 'assets/icons/icon_check_kpi.svg';
   static const String iconUser = 'assets/icons/icon_user.svg';
   static const String iconMenu = 'assets/icons/icon_menu.svg';
+  static const String iconTrash = 'assets/icons/icon_trash.svg';
+  static const String iconPrinter = 'assets/icons/icon_printer.svg';
+  static const String iconCheckPrimary = 'assets/icons/icon_check_primary.svg';
 }

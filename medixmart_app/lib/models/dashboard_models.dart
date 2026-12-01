@@ -7,7 +7,9 @@ enum StatusTone {
   inStock('In Stock'),
   lowStock('Low Stock'),
   expiring7M('Expiring 7M'),
-  expired('Expired');
+  expired('Expired'),
+  creditDue('Credit Due'),
+  fefoBatch('FEFO Batch');
 
   final String defaultLabel;
   const StatusTone(this.defaultLabel);
