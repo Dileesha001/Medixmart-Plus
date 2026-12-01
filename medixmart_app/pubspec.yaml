@@ -52,3 +52,6 @@ flutter:
     - assets/icons/icon_check_kpi.svg
     - assets/icons/icon_user.svg
     - assets/icons/icon_menu.svg
+    - assets/icons/icon_trash.svg
+    - assets/icons/icon_printer.svg
+    - assets/icons/icon_check_primary.svg

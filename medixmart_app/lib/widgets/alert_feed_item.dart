@@ -35,8 +35,10 @@ class AlertFeedItem extends StatelessWidget {
   Color get _iconBoxColor {
     switch (tone) {
       case StatusTone.expired:
+      case StatusTone.creditDue:
         return MmColors.bgDangerSubtle;
       case StatusTone.expiring7M:
+      case StatusTone.fefoBatch:
         return MmColors.bgInfoSubtle;
       case StatusTone.lowStock:
       case StatusTone.inStock:
@@ -48,7 +50,10 @@ class AlertFeedItem extends StatelessWidget {
     switch (tone) {
       case StatusTone.expired:
         return AppAssets.iconAlertTriangle;
+      case StatusTone.creditDue:
+        return AppAssets.iconCreditCard;
       case StatusTone.expiring7M:
+      case StatusTone.fefoBatch:
         return AppAssets.iconClock;
       case StatusTone.lowStock:
       case StatusTone.inStock:

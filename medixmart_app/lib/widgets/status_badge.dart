@@ -23,10 +23,13 @@ class StatusBadge extends StatelessWidget {
   Color get _backgroundColor {
     switch (tone) {
       case StatusTone.expired:
+      case StatusTone.creditDue:
         return MmColors.bgDangerSubtle;
       case StatusTone.lowStock:
       case StatusTone.expiring7M:
         return MmColors.bgWarningSubtle;
+      case StatusTone.fefoBatch:
+        return MmColors.bgInfoSubtle;
       case StatusTone.inStock:
         return MmColors.bgBrandSubtle;
     }
@@ -35,10 +38,13 @@ class StatusBadge extends StatelessWidget {
   Color get _borderColor {
     switch (tone) {
       case StatusTone.expired:
+      case StatusTone.creditDue:
         return MmColors.borderDanger;
       case StatusTone.lowStock:
       case StatusTone.expiring7M:
         return MmColors.borderWarning;
+      case StatusTone.fefoBatch:
+        return MmColors.borderInfo;
       case StatusTone.inStock:
         return MmColors.borderBrand;
     }
@@ -47,10 +53,13 @@ class StatusBadge extends StatelessWidget {
   Color get _textColor {
     switch (tone) {
       case StatusTone.expired:
+      case StatusTone.creditDue:
         return MmColors.textDanger;
       case StatusTone.lowStock:
       case StatusTone.expiring7M:
         return MmColors.textWarning;
+      case StatusTone.fefoBatch:
+        return MmColors.textInfo;
       case StatusTone.inStock:
         return MmColors.textBrand;
     }
@@ -59,10 +68,12 @@ class StatusBadge extends StatelessWidget {
   String get _dotAsset {
     switch (tone) {
       case StatusTone.expired:
+      case StatusTone.creditDue:
         return AppAssets.statusDotDanger;
       case StatusTone.lowStock:
       case StatusTone.expiring7M:
         return AppAssets.statusDotWarning;
+      case StatusTone.fefoBatch:
       case StatusTone.inStock:
         return AppAssets.statusDotInStock;
     }

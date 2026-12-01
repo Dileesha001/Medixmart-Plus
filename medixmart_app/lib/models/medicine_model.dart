@@ -16,6 +16,16 @@ class MedicineModel {
   /// Optional total available stock across non-expired batches.
   /// Remains `null` until backend batch stock aggregation is joined.
   final int? availableStock;
+
+  /// Optional earliest non-expired FEFO batch number (e.g. `B-2026-04`).
+  final String? earliestBatchNumber;
+
+  /// Optional earliest non-expired FEFO batch expiry date.
+  final DateTime? earliestExpiryDate;
+
+  /// True when remaining stock is expired and blocked from POS dispensing.
+  final bool isExpiredHold;
+
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -33,6 +43,9 @@ class MedicineModel {
     this.reorderLevel = 10,
     this.isActive = true,
     this.availableStock,
+    this.earliestBatchNumber,
+    this.earliestExpiryDate,
+    this.isExpiredHold = false,
     this.createdAt,
     this.updatedAt,
   });
@@ -54,6 +67,12 @@ class MedicineModel {
 
   factory MedicineModel.fromJson(Map<String, dynamic> json) {
     final rawStock = json['available_stock'] ?? json['total_stock'];
+    final rawBatch = (json['earliest_batch_number'] ??
+        json['fefo_batch_number'] ??
+        json['batch_number']) as String?;
+    final rawExpiry = (json['earliest_expiry_date'] ??
+        json['fefo_expiry_date'] ??
+        json['expiry_date']) as String?;
     final rawCreatedAt = json['created_at'] as String?;
     final rawUpdatedAt = json['updated_at'] as String?;
 
@@ -72,6 +91,12 @@ class MedicineModel {
       reorderLevel: _parseInt(json['reorder_level'], fallback: 10),
       isActive: json['is_active'] is bool ? json['is_active'] as bool : true,
       availableStock: rawStock == null ? null : _parseNullableInt(rawStock),
+      earliestBatchNumber: _nullableTrimmed(rawBatch),
+      earliestExpiryDate:
+          rawExpiry != null ? DateTime.tryParse(rawExpiry) : null,
+      isExpiredHold: json['is_expired_hold'] is bool
+          ? json['is_expired_hold'] as bool
+          : false,
       createdAt: rawCreatedAt != null ? DateTime.tryParse(rawCreatedAt) : null,
       updatedAt: rawUpdatedAt != null ? DateTime.tryParse(rawUpdatedAt) : null,
     );
@@ -91,6 +116,9 @@ class MedicineModel {
     int? reorderLevel,
     bool? isActive,
     int? availableStock,
+    String? earliestBatchNumber,
+    DateTime? earliestExpiryDate,
+    bool? isExpiredHold,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -108,6 +136,9 @@ class MedicineModel {
       reorderLevel: reorderLevel ?? this.reorderLevel,
       isActive: isActive ?? this.isActive,
       availableStock: availableStock ?? this.availableStock,
+      earliestBatchNumber: earliestBatchNumber ?? this.earliestBatchNumber,
+      earliestExpiryDate: earliestExpiryDate ?? this.earliestExpiryDate,
+      isExpiredHold: isExpiredHold ?? this.isExpiredHold,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
