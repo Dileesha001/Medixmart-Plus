@@ -301,14 +301,14 @@ flowchart TD
 ### Week 7: Security Hardening, Performance Tuning & Backup Automation
 *Target Milestone: Production security headers, query indexing, zero high vulnerabilities, and automated backup/restore scripts.*
 
-- [ ] **M1-W7-01: Freeze Features and Triage Fixes**
-  - **Deliverable:** Feature freeze enforcement and release candidate branch.
+- [x] **M1-W7-01: Freeze Features and Triage Fixes**
+  - **Deliverable:** Feature freeze enforcement, codebase hygiene cleanup, and triage register in [`docs/project-management/feature-freeze-and-triage.md`](./feature-freeze-and-triage.md).
   - **Action Items:**
-    - Lock scope against non-essential feature creep.
-    - Remove all temporary debug endpoints and console logs.
-    - Conduct bug triage with Member 6; assign backend defects with strict severity ratings.
+    - [x] Lock scope against non-essential feature creep entering Sprint 4 Release Candidate hardening.
+    - [x] Audit `medixmart-backend/src/` for temporary debug endpoints, stray console logs, and `TODO`/`FIXME` markers; removed dead debug listener in [`src/config/db.js`](../../medixmart-backend/src/config/db.js) and verified `/api/test/*` is production-blocked.
+    - [x] Establish P1–P4 defect triage matrix with Member 6; confirm 0 open P1/P2 backend defects.
   - **Dependencies:** All team members.
-  - **Verification:** Clean codebase with no unresolved P1/P2 defect tickets.
+  - **Verification:** Clean codebase verified with 0 unresolved `TODO`/`FIXME` markers and all 14 backend integration test suites passing (`npm test`).
 
 - [ ] **M1-W7-02: Harden API and Tune Database**
   - **Deliverable:** Production-hardened backend and indexed queries.

@@ -12,13 +12,6 @@ pool.on('error', (err) => {
   console.error('[DB] Unexpected error on idle client:', err.message);
 });
 
-pool.on('connect', () => {
-  if (!config.isProduction) {
-    // Debug log in development only
-    // console.log('[DB] New client connected to PostgreSQL pool');
-  }
-});
-
 /**
  * Execute a single query using a pooled client.
  * @param {string} text - SQL statement with $1, $2 parameter placeholders
