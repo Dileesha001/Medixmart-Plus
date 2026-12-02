@@ -8,10 +8,11 @@ const authController = require('../controllers/auth.controller');
 const asyncHandler = require('../utils/asyncHandler');
 const authenticate = require('../middleware/auth');
 const requireRole = require('../middleware/roles');
+const { loginRateLimiter } = require('../middleware/rateLimit');
 const { successResponse } = require('../utils/response');
 
-// POST /api/auth/login - Public login
-router.post('/login', asyncHandler(authController.login));
+// POST /api/auth/login - Public login (brute-force rate limited)
+router.post('/login', loginRateLimiter, asyncHandler(authController.login));
 
 // GET /api/auth/me - Protected session verification
 router.get('/me', authenticate, asyncHandler(authController.getProfile));
