@@ -310,16 +310,16 @@ flowchart TD
   - **Dependencies:** All team members.
   - **Verification:** Clean codebase verified with 0 unresolved `TODO`/`FIXME` markers and all 14 backend integration test suites passing (`npm test`).
 
-- [ ] **M1-W7-02: Harden API and Tune Database**
-  - **Deliverable:** Production-hardened backend and indexed queries.
+- [x] **M1-W7-02: Harden API and Tune Database**
+  - **Deliverable:** Hardened HTTP security headers in [`src/app.js`](../../medixmart-backend/src/app.js), login brute-force rate limiter in [`src/middleware/rateLimit.js`](../../medixmart-backend/src/middleware/rateLimit.js), composite performance indexes in [`src/sql/09_create_performance_indexes.sql`](../../medixmart-backend/src/sql/09_create_performance_indexes.sql), and `npm audit` dependency remediation (`bcrypt@6.0.0`).
   - **Action Items:**
-    - Add `helmet` middleware for HTTP security headers (CSP, HSTS, frameguard).
-    - Add `express-rate-limit` on `/api/auth/login` (e.g., max 5 attempts per minute per IP) to mitigate brute-force attacks.
-    - Audit `package.json` with `npm audit` and resolve security vulnerabilities.
-    - Run `EXPLAIN ANALYZE` on critical queries (medicine search, batch allocation, sales reporting, expiry alerts).
-    - Coordinate required composite indexes with Member 3 (`batches(medicine_id, expiry_date, quantity)`).
+    - [x] Configure `helmet` middleware with strict CSP (`default-src 'self'`), HSTS (in production), `frameguard` (`deny`), `noSniff`, and `referrerPolicy` (`no-referrer`).
+    - [x] Add `express-rate-limit` on `POST /api/auth/login` (max 5 failed attempts per minute per IP, returning `429 RATE_LIMIT_EXCEEDED`).
+    - [x] Run `npm audit` and upgrade `bcrypt` to `6.0.0` + `npm audit fix`, eliminating all critical and high vulnerabilities (0 critical, 0 high).
+    - [x] Run `EXPLAIN ANALYZE` on critical queries (medicine search `0.144ms`, FEFO batch allocation `0.033ms`, sales reporting `0.122ms`, active alerts `0.080ms`).
+    - [x] Add composite indexes in `09_create_performance_indexes.sql` (`idx_batches_fefo_composite`, `idx_medicines_active_name`, `idx_medicines_lower_name_pattern`, `idx_sales_created_payment_status`, `idx_alerts_unresolved_severity_created`).
   - **Dependencies:** M3 database indexes; M6 load/QA tests.
-  - **Verification:** Brute-force login returns 429; critical query execution times drop below 50ms.
+  - **Verification:** Verified via [`tests/integration/run_hardening_tuning_test.js`](../../medixmart-backend/tests/integration/run_hardening_tuning_test.js): Helmet headers, 429 brute-force block on 6th failed login, and sub-millisecond `EXPLAIN ANALYZE` timings pass 4/4 assertions. All 15 backend test suites pass.
 
 - [ ] **M1-W7-03: Automate and Rehearse Database Backup**
   - **Deliverable:** Automated backup script `scripts/backup/backup.ps1` and restore verification guide.

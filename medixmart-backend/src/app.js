@@ -21,8 +21,20 @@ const errorHandler = require('./middleware/error');
 
 const app = express();
 
-// Security and utility middleware
+// Security and utility middleware (CSP, HSTS, Frameguard, NoSniff, Referrer-Policy)
 app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      objectSrc: ["'none'"],
+      frameAncestors: ["'none'"]
+    }
+  },
+  hsts: config.isProduction ? { maxAge: 31536000, includeSubDomains: true } : false,
+  frameguard: { action: 'deny' },
+  noSniff: true,
+  referrerPolicy: { policy: 'no-referrer' },
   crossOriginResourcePolicy: { policy: 'cross-origin' }
 }));
 
