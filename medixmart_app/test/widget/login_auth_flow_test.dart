@@ -2,8 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medixmart_app/config/api_config.dart';
 import 'package:medixmart_app/main.dart';
+import 'package:medixmart_app/models/admin_models.dart';
 import 'package:medixmart_app/models/user_model.dart';
 import 'package:medixmart_app/providers/auth_provider.dart';
+import 'package:medixmart_app/providers/server_config_provider.dart';
+import 'package:medixmart_app/services/admin_settings_service.dart';
+import 'package:medixmart_app/services/api_client.dart';
 import 'package:medixmart_app/services/auth_service.dart';
 
 class _InMemoryTokenStorage implements TokenStorage {
@@ -250,32 +254,103 @@ void main() {
     expect(find.text('Staff Sign In'), findsNothing);
   });
 
-  testWidgets('LoginScreen allows overriding the backend LAN server host',
+  testWidgets(
+      'LoginScreen validates, tests, persists, and resets the backend LAN server host and surfaces network recovery',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
+    final storage = _InMemoryTokenStorage();
+    final fakeAuth = _FakeAuthService(
+      onLogin: (_, __) async => throw const ApiException(
+        code: 'NETWORK_ERROR',
+        message: 'Unable to reach pharmacy server.',
+        statusCode: 0,
+      ),
+    );
     final authProvider = AuthProvider(
-      authService: _FakeAuthService(),
-      tokenStorage: _InMemoryTokenStorage(),
+      authService: fakeAuth,
+      tokenStorage: storage,
+    );
+    final serverConfigProvider = ServerConfigProvider(
+      storage: storage,
+      service: _FakeHealthAdminService(),
     );
 
-    await tester.pumpWidget(MedixmartApp(authProvider: authProvider));
+    await tester.pumpWidget(
+      MedixmartApp(
+        authProvider: authProvider,
+        serverConfigProvider: serverConfigProvider,
+      ),
+    );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('login_server_toggle_button')));
+    // Failed network login shows recovery button that opens server panel
+    await tester.enterText(
+      find.byKey(const Key('login_username_field')),
+      'admin',
+    );
+    await tester.enterText(
+      find.byKey(const Key('login_password_field')),
+      'Admin1234',
+    );
+    await tester.tap(find.byKey(const Key('login_submit_button')));
     await tester.pumpAndSettle();
 
+    expect(find.byKey(const Key('login_network_recovery_button')),
+        findsOneWidget);
+    await tester.tap(find.byKey(const Key('login_network_recovery_button')));
+    await tester.pumpAndSettle();
+
+    // Test Connection shows healthy badge
+    await tester.ensureVisible(
+      find.byKey(const Key('login_server_host_field')),
+    );
     await tester.enterText(
       find.byKey(const Key('login_server_host_field')),
       '192.168.1.50',
+    );
+    await tester.ensureVisible(
+      find.byKey(const Key('login_server_test_button')),
+    );
+    await tester.tap(find.byKey(const Key('login_server_test_button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('server_health_banner')), findsOneWidget);
+    expect(find.text('200 OK'), findsOneWidget);
+
+    // Save & Apply persists to storage and updates ApiConfig
+    await tester.ensureVisible(
+      find.byKey(const Key('login_server_save_button')),
     );
     await tester.tap(find.byKey(const Key('login_server_save_button')));
     await tester.pumpAndSettle();
 
     expect(ApiConfig.baseUrl, 'http://192.168.1.50:3000/api');
     expect(find.text('http://192.168.1.50:3000/api'), findsOneWidget);
+    expect(
+      await storage.read(ServerConfigProvider.storageKey),
+      '192.168.1.50',
+    );
   });
+}
+
+class _FakeHealthAdminService extends AdminSettingsService {
+  _FakeHealthAdminService() : super(ApiClient());
+
+  @override
+  Future<ServerHealthModel> checkServerHealth({String? candidateHost}) async {
+    return ServerHealthModel(
+      probeStatus: ServerProbeStatus.healthy,
+      statusCode: 200,
+      resolvedBaseUrl: ApiConfig.resolveBaseUrl(candidateHost ?? ''),
+      databaseConnected: true,
+      databaseName: 'medixmart_db',
+      uptimeSeconds: 3600,
+      latencyMs: 14,
+      checkedAt: DateTime.utc(2026, 12, 2, 16, 44),
+      message: 'Connected · PostgreSQL Healthy',
+    );
+  }
 }

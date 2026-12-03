@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../config/api_config.dart';
+import '../../config/app_assets.dart';
 import '../../config/app_theme.dart';
 import '../../providers/auth_provider.dart';
+import '../../providers/server_config_provider.dart';
 import '../../widgets/brand_emblem.dart';
+import '../../widgets/mm_button.dart';
+import '../administration/server_connection_card.dart';
 
 /// Staff authentication screen for Medixmart Plus (Admin & Pharmacist).
 class LoginScreen extends StatefulWidget {
@@ -24,6 +28,20 @@ class _LoginScreenState extends State<LoginScreen> {
 
   bool _obscurePassword = true;
   bool _showServerSettings = false;
+  String? _serverValidationError;
+  String _syncedServerHost = ApiConfig.customHost;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final serverConfig = context.read<ServerConfigProvider?>();
+    if (serverConfig != null && serverConfig.customHost != _syncedServerHost) {
+      _syncedServerHost = serverConfig.customHost;
+      if (_serverHostController.text != _syncedServerHost) {
+        _serverHostController.text = _syncedServerHost;
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -49,18 +67,57 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  void _applyServerHost() {
+  Future<void> _testServerConnection() async {
+    final raw = _serverHostController.text.trim();
+    final validation = ApiConfig.validateHostInput(raw);
+    if (validation != null) {
+      setState(() => _serverValidationError = validation);
+      return;
+    }
+    setState(() => _serverValidationError = null);
+    await context
+        .read<ServerConfigProvider?>()
+        ?.testConnection(candidateHost: raw);
+  }
+
+  Future<void> _applyServerHost() async {
+    final raw = _serverHostController.text.trim();
+    final validation = ApiConfig.validateHostInput(raw);
+    if (validation != null) {
+      setState(() => _serverValidationError = validation);
+      return;
+    }
+
+    final serverConfig = context.read<ServerConfigProvider?>();
+    if (serverConfig != null) {
+      final ok = await serverConfig.applyCustomHost(raw);
+      if (!mounted || !ok) return;
+      _syncedServerHost = serverConfig.customHost;
+    } else {
+      ApiConfig.customHost = raw;
+      _syncedServerHost = raw;
+    }
+
+    if (!mounted) return;
     setState(() {
-      ApiConfig.customHost = _serverHostController.text.trim();
+      _serverValidationError = null;
       _showServerSettings = false;
     });
     context.read<AuthProvider>().clearError();
   }
 
-  void _resetServerHost() {
+  Future<void> _resetServerHost() async {
+    final serverConfig = context.read<ServerConfigProvider?>();
+    if (serverConfig != null) {
+      await serverConfig.resetToDefault();
+    } else {
+      ApiConfig.customHost = '';
+    }
+    if (!mounted) return;
     setState(() {
       _serverHostController.clear();
-      ApiConfig.customHost = '';
+      _syncedServerHost = '';
+      _serverValidationError = null;
       _showServerSettings = false;
     });
     context.read<AuthProvider>().clearError();
@@ -216,7 +273,13 @@ class _LoginScreenState extends State<LoginScreen> {
               const SizedBox(height: MmSpacing.xxl),
 
               if (errorMessage != null) ...[
-                _AuthErrorBanner(message: errorMessage),
+                _AuthErrorBanner(
+                  message: errorMessage,
+                  showServerRecovery: authProvider.isNetworkError,
+                  onOpenServerSettings: () {
+                    setState(() => _showServerSettings = true);
+                  },
+                ),
                 const SizedBox(height: MmSpacing.lg),
               ],
 
@@ -350,122 +413,218 @@ class _LoginScreenState extends State<LoginScreen> {
               const SizedBox(height: MmSpacing.xl),
 
               // Local Pharmacy Server Connection Footer
-              Container(
-                padding: const EdgeInsets.only(top: MmSpacing.md),
-                decoration: const BoxDecoration(
-                  border: Border(
-                    top: BorderSide(
-                      color: MmColors.borderDefault,
-                      width: MmElevation.strokeThin,
-                    ),
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.dns_outlined,
-                          size: 14,
-                          color: MmColors.textMuted,
+              Builder(
+                builder: (context) {
+                  final serverConfig = context.watch<ServerConfigProvider?>();
+                  final activeUrl =
+                      serverConfig?.effectiveBaseUrl ?? ApiConfig.baseUrl;
+                  final isTesting = serverConfig?.isTestingConnection ?? false;
+                  final lastHealth = serverConfig?.lastHealth;
+                  final hostErr =
+                      _serverValidationError ?? serverConfig?.validationError;
+
+                  return Container(
+                    padding: const EdgeInsets.only(top: MmSpacing.md),
+                    decoration: const BoxDecoration(
+                      border: Border(
+                        top: BorderSide(
+                          color: MmColors.borderDefault,
+                          width: MmElevation.strokeThin,
                         ),
-                        const SizedBox(width: MmSpacing.xs),
-                        Expanded(
-                          child: Text(
-                            ApiConfig.baseUrl,
-                            style: MmTypography.codeMono.copyWith(
-                              fontSize: 11,
-                              color: MmColors.textSecondary,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        TextButton(
-                          key: const Key('login_server_toggle_button'),
-                          onPressed: isSubmitting
-                              ? null
-                              : () => setState(
-                                    () => _showServerSettings =
-                                        !_showServerSettings,
-                                  ),
-                          style: TextButton.styleFrom(
-                            foregroundColor: MmColors.textBrand,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: MmSpacing.sm,
-                              vertical: MmSpacing.xs,
-                            ),
-                            minimumSize: Size.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          child: Text(
-                            _showServerSettings ? 'Cancel' : 'Change server',
-                            style: MmTypography.labelSmall.copyWith(
-                              color: MmColors.textBrand,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (_showServerSettings) ...[
-                      const SizedBox(height: MmSpacing.md),
-                      TextField(
-                        key: const Key('login_server_host_field'),
-                        controller: _serverHostController,
-                        style: MmTypography.codeMono.copyWith(
-                          color: MmColors.textPrimary,
-                        ),
-                        decoration: _inputDecoration(
-                          hintText: 'e.g. 192.168.1.100 or http://host:3000',
-                          prefixIcon: Icons.wifi_rounded,
-                        ),
-                        onSubmitted: (_) => _applyServerHost(),
                       ),
-                      const SizedBox(height: MmSpacing.sm),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          TextButton(
-                            onPressed: _resetServerHost,
-                            style: TextButton.styleFrom(
-                              foregroundColor: MmColors.textSecondary,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.dns_outlined,
+                              size: 14,
+                              color: MmColors.textMuted,
                             ),
-                            child: Text(
-                              'Use Default',
-                              style: MmTypography.labelMedium.copyWith(
-                                color: MmColors.textSecondary,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: MmSpacing.sm),
-                          ElevatedButton(
-                            key: const Key('login_server_save_button'),
-                            onPressed: _applyServerHost,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: MmColors.bgBrand,
-                              foregroundColor: MmColors.textOnBrand,
-                              elevation: 0,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: MmSpacing.md,
-                                vertical: MmSpacing.sm,
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius:
-                                    BorderRadius.circular(MmRadius.sm),
+                            const SizedBox(width: MmSpacing.xs),
+                            Expanded(
+                              child: Text(
+                                activeUrl,
+                                style: MmTypography.codeMono.copyWith(
+                                  fontSize: 11,
+                                  color: MmColors.textSecondary,
+                                ),
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                            child: Text(
-                              'Apply',
-                              style: MmTypography.labelMedium.copyWith(
-                                color: MmColors.textOnBrand,
+                            TextButton(
+                              key: const Key('login_server_toggle_button'),
+                              onPressed: isSubmitting
+                                  ? null
+                                  : () => setState(
+                                        () => _showServerSettings =
+                                            !_showServerSettings,
+                                      ),
+                              style: TextButton.styleFrom(
+                                foregroundColor: MmColors.textBrand,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: MmSpacing.sm,
+                                  vertical: MmSpacing.xs,
+                                ),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                               ),
+                              child: Text(
+                                _showServerSettings
+                                    ? 'Cancel'
+                                    : 'Change server',
+                                style: MmTypography.labelSmall.copyWith(
+                                  color: MmColors.textBrand,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (_showServerSettings) ...[
+                          const SizedBox(height: MmSpacing.md),
+                          Container(
+                            key: const Key('login_server_settings_panel'),
+                            padding: const EdgeInsets.all(MmSpacing.md),
+                            decoration: BoxDecoration(
+                              color: MmColors.bgSubtle,
+                              borderRadius: BorderRadius.circular(MmRadius.md),
+                              border: Border.all(
+                                color: MmColors.borderDefault,
+                                width: MmElevation.strokeThin,
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  children: [
+                                    const Icon(
+                                      Icons.wifi_rounded,
+                                      size: 16,
+                                      color: MmColors.iconPrimary,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      'Pharmacy Server Connection',
+                                      style: MmTypography.labelMedium.copyWith(
+                                        color: MmColors.textPrimary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  activeUrl,
+                                  style: MmTypography.codeMono.copyWith(
+                                    color: MmColors.textBrand,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                                const SizedBox(height: MmSpacing.sm),
+                                Text(
+                                  'Host IP or URL',
+                                  style: MmTypography.labelMedium.copyWith(
+                                    color: MmColors.textPrimary,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                TextField(
+                                  key: const Key('login_server_host_field'),
+                                  controller: _serverHostController,
+                                  enabled: !isTesting,
+                                  style: MmTypography.codeMono.copyWith(
+                                    color: MmColors.textPrimary,
+                                  ),
+                                  decoration: _inputDecoration(
+                                    hintText:
+                                        'e.g. 192.168.1.100 or http://host:3000',
+                                    prefixIcon: Icons.wifi_rounded,
+                                  ).copyWith(
+                                    fillColor: MmColors.bgSurface,
+                                    errorText: hostErr,
+                                  ),
+                                  onChanged: (_) {
+                                    if (_serverValidationError != null) {
+                                      setState(
+                                        () => _serverValidationError = null,
+                                      );
+                                    }
+                                  },
+                                  onSubmitted: (_) => _applyServerHost(),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Persisted locally across app restarts · Leave blank for default',
+                                  style: MmTypography.bodySmall,
+                                ),
+                                if (lastHealth != null) ...[
+                                  const SizedBox(height: MmSpacing.sm),
+                                  ServerHealthBanner(
+                                    health: lastHealth,
+                                    compact: true,
+                                  ),
+                                ],
+                                const SizedBox(height: MmSpacing.md),
+                                Wrap(
+                                  alignment: WrapAlignment.spaceBetween,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: MmSpacing.sm,
+                                  runSpacing: MmSpacing.sm,
+                                  children: [
+                                    if (serverConfig != null)
+                                      MmButton(
+                                        key: const Key(
+                                          'login_server_test_button',
+                                        ),
+                                        label: 'Test Connection',
+                                        leadingIconAsset: AppAssets.iconRefresh,
+                                        variant: MmButtonVariant.secondary,
+                                        size: MmButtonSize.small,
+                                        isLoading: isTesting,
+                                        onPressed: _testServerConnection,
+                                      ),
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        MmButton(
+                                          key: const Key(
+                                            'login_server_reset_button',
+                                          ),
+                                          label: 'Use Default',
+                                          variant: MmButtonVariant.secondary,
+                                          size: MmButtonSize.small,
+                                          onPressed: isTesting
+                                              ? null
+                                              : _resetServerHost,
+                                        ),
+                                        const SizedBox(width: MmSpacing.sm),
+                                        MmButton(
+                                          key: const Key(
+                                            'login_server_save_button',
+                                          ),
+                                          label: 'Save & Apply',
+                                          leadingIconAsset:
+                                              AppAssets.iconCheckOnBrand,
+                                          variant: MmButtonVariant.primary,
+                                          size: MmButtonSize.small,
+                                          onPressed: isTesting
+                                              ? null
+                                              : _applyServerHost,
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ),
                           ),
                         ],
-                      ),
-                    ],
-                  ],
-                ),
+                      ],
+                    ),
+                  );
+                },
               ),
             ],
           ),
@@ -571,14 +730,14 @@ class _BrandOverviewPane extends StatelessWidget {
               ),
               const SizedBox(height: MmSpacing.xxxl),
               Text(
-                'Unified Pharmacy Operations & POS',
+                'Pharmacy Operations & POS',
                 style: MmTypography.headingH2.copyWith(
                   color: MmColors.textPrimary,
                 ),
               ),
               const SizedBox(height: MmSpacing.md),
               Text(
-                'Manage batch-level stock, FEFO counter sales, customer credit ledgers, and 7-month return-window alerts from one workstation.',
+                'Manage batch-level stock, counter sales, customer credit ledgers, and return-window alerts from one workstation.',
                 style: MmTypography.bodyMedium.copyWith(
                   color: MmColors.textSecondary,
                 ),
@@ -669,8 +828,14 @@ class _FeatureBullet extends StatelessWidget {
 
 class _AuthErrorBanner extends StatelessWidget {
   final String message;
+  final bool showServerRecovery;
+  final VoidCallback? onOpenServerSettings;
 
-  const _AuthErrorBanner({required this.message});
+  const _AuthErrorBanner({
+    required this.message,
+    this.showServerRecovery = false,
+    this.onOpenServerSettings,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -688,27 +853,64 @@ class _AuthErrorBanner extends StatelessWidget {
           width: MmElevation.strokeThin,
         ),
       ),
-      child: Row(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          const Padding(
-            padding: EdgeInsets.only(top: 1),
-            child: Icon(
-              Icons.error_outline_rounded,
-              size: 18,
-              color: MmColors.textDanger,
-            ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.only(top: 1),
+                child: Icon(
+                  Icons.error_outline_rounded,
+                  size: 18,
+                  color: MmColors.textDanger,
+                ),
+              ),
+              const SizedBox(width: MmSpacing.sm),
+              Expanded(
+                child: Text(
+                  message,
+                  style: MmTypography.bodySmall.copyWith(
+                    color: MmColors.textDanger,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: MmSpacing.sm),
-          Expanded(
-            child: Text(
-              message,
-              style: MmTypography.bodySmall.copyWith(
-                color: MmColors.textDanger,
-                fontWeight: FontWeight.w500,
+          if (showServerRecovery && onOpenServerSettings != null) ...[
+            const SizedBox(height: MmSpacing.sm),
+            Material(
+              color: Colors.transparent,
+              child: InkWell(
+                key: const Key('login_network_recovery_button'),
+                onTap: onOpenServerSettings,
+                borderRadius: BorderRadius.circular(MmRadius.sm),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: MmSpacing.sm,
+                    vertical: MmSpacing.xs,
+                  ),
+                  decoration: BoxDecoration(
+                    color: MmColors.bgSurface,
+                    borderRadius: BorderRadius.circular(MmRadius.sm),
+                    border: Border.all(
+                      color: MmColors.borderDanger,
+                      width: MmElevation.strokeThin,
+                    ),
+                  ),
+                  child: Text(
+                    'Check / Reset Server Address ↓',
+                    style: MmTypography.labelMedium.copyWith(
+                      color: MmColors.textDanger,
+                    ),
+                  ),
+                ),
               ),
             ),
-          ),
+          ],
         ],
       ),
     );

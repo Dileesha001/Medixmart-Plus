@@ -1,13 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'config/app_theme.dart';
+import 'providers/admin_workspace_provider.dart';
 import 'providers/alert_provider.dart';
 import 'providers/auth_provider.dart';
 import 'providers/dashboard_provider.dart';
 import 'providers/medicine_provider.dart';
 import 'providers/pos_provider.dart';
+import 'providers/server_config_provider.dart';
 import 'providers/staff_user_provider.dart';
 import 'screens/auth/auth_gate.dart';
+import 'services/admin_settings_service.dart';
 import 'services/alert_service.dart';
 import 'services/api_client.dart';
 import 'services/medicine_service.dart';
@@ -25,6 +28,8 @@ class MedixmartApp extends StatefulWidget {
   final MedicineProvider? medicineProvider;
   final AlertProvider? alertProvider;
   final StaffUserProvider? staffUserProvider;
+  final AdminWorkspaceProvider? adminWorkspaceProvider;
+  final ServerConfigProvider? serverConfigProvider;
   final PosProvider? posProvider;
 
   const MedixmartApp({
@@ -35,6 +40,8 @@ class MedixmartApp extends StatefulWidget {
     this.medicineProvider,
     this.alertProvider,
     this.staffUserProvider,
+    this.adminWorkspaceProvider,
+    this.serverConfigProvider,
     this.posProvider,
   });
 
@@ -53,6 +60,9 @@ class _MedixmartAppState extends State<MedixmartApp> {
   late final AlertProvider _alertProvider;
   late final StaffUserService _staffUserService;
   late final StaffUserProvider _staffUserProvider;
+  late final AdminSettingsService _adminSettingsService;
+  late final AdminWorkspaceProvider _adminWorkspaceProvider;
+  late final ServerConfigProvider _serverConfigProvider;
   late final SaleService _saleService;
   late final PosProvider _posProvider;
 
@@ -62,6 +72,8 @@ class _MedixmartAppState extends State<MedixmartApp> {
   late final bool _ownsMedicineProvider;
   late final bool _ownsAlertProvider;
   late final bool _ownsStaffUserProvider;
+  late final bool _ownsAdminWorkspaceProvider;
+  late final bool _ownsServerConfigProvider;
   late final bool _ownsPosProvider;
 
   @override
@@ -100,6 +112,20 @@ class _MedixmartAppState extends State<MedixmartApp> {
     _staffUserProvider = widget.staffUserProvider ??
         StaffUserProvider(service: _staffUserService);
 
+    _adminSettingsService = AdminSettingsService(_apiClient);
+
+    _ownsAdminWorkspaceProvider = widget.adminWorkspaceProvider == null;
+    _adminWorkspaceProvider = widget.adminWorkspaceProvider ??
+        AdminWorkspaceProvider(service: _adminSettingsService);
+
+    _ownsServerConfigProvider = widget.serverConfigProvider == null;
+    _serverConfigProvider = widget.serverConfigProvider ??
+        ServerConfigProvider(
+          storage: _authProvider.tokenStorage,
+          service: _adminSettingsService,
+        );
+    _serverConfigProvider.loadSavedHost();
+
     _saleService = SaleService(_apiClient);
 
     _ownsPosProvider = widget.posProvider == null;
@@ -117,6 +143,7 @@ class _MedixmartAppState extends State<MedixmartApp> {
       _medicineProvider.reset();
       _alertProvider.reset();
       _staffUserProvider.reset();
+      _adminWorkspaceProvider.reset();
       _posProvider.reset();
       _dashboardProvider.selectNavItem('dashboard');
       _navigatorKey.currentState?.popUntil((route) => route.isFirst);
@@ -127,6 +154,8 @@ class _MedixmartAppState extends State<MedixmartApp> {
   void dispose() {
     _authProvider.removeListener(_handleAuthStateChanged);
     if (_ownsPosProvider) _posProvider.dispose();
+    if (_ownsServerConfigProvider) _serverConfigProvider.dispose();
+    if (_ownsAdminWorkspaceProvider) _adminWorkspaceProvider.dispose();
     if (_ownsStaffUserProvider) _staffUserProvider.dispose();
     if (_ownsAlertProvider) _alertProvider.dispose();
     if (_ownsMedicineProvider) _medicineProvider.dispose();
@@ -156,6 +185,13 @@ class _MedixmartAppState extends State<MedixmartApp> {
         Provider<StaffUserService>.value(value: _staffUserService),
         ChangeNotifierProvider<StaffUserProvider>.value(
           value: _staffUserProvider,
+        ),
+        Provider<AdminSettingsService>.value(value: _adminSettingsService),
+        ChangeNotifierProvider<AdminWorkspaceProvider>.value(
+          value: _adminWorkspaceProvider,
+        ),
+        ChangeNotifierProvider<ServerConfigProvider>.value(
+          value: _serverConfigProvider,
         ),
         Provider<SaleService>.value(value: _saleService),
         ChangeNotifierProvider<PosProvider>.value(

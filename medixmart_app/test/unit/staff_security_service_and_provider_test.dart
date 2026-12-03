@@ -310,7 +310,8 @@ void main() {
   });
 
   group('StaffUserService', () {
-    test('calls GET /users, PATCH /users/:id/status, and PATCH /users/:id/role',
+    test(
+        'calls GET/POST/PUT /admin/users and PATCH /admin/users/:id/disable',
         () async {
       final storage = _InMemoryTokenStorage();
       await storage.write(AuthProvider.tokenStorageKey, 'admin-jwt');
@@ -318,7 +319,7 @@ void main() {
       final calls = <String>[];
       final mockClient = MockClient((request) async {
         calls.add('${request.method} ${request.url.path}');
-        if (request.method == 'GET' && request.url.path == '/api/users') {
+        if (request.method == 'GET' && request.url.path == '/api/admin/users') {
           return http.Response(
             jsonEncode({
               'success': true,
@@ -336,14 +337,38 @@ void main() {
             200,
           );
         }
-        if (request.method == 'PATCH' &&
-            request.url.path == '/api/users/2/status') {
-          expect(jsonDecode(request.body), {'is_active': false});
+        if (request.method == 'POST' &&
+            request.url.path == '/api/admin/users') {
+          expect(jsonDecode(request.body), {
+            'username': 'ruwan_pharm',
+            'password': 'StrongPassword1!',
+            'role': 'pharmacist',
+            'is_active': true,
+          });
           return http.Response(
             jsonEncode({
               'success': true,
               'data': {
-                'message': 'User account has been successfully deactivated.',
+                'message': 'User created successfully.',
+                'user': {
+                  'id': 5,
+                  'username': 'ruwan_pharm',
+                  'role': 'pharmacist',
+                  'is_active': true,
+                  'token_version': 1,
+                },
+              },
+            }),
+            201,
+          );
+        }
+        if (request.method == 'PATCH' &&
+            request.url.path == '/api/admin/users/2/disable') {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'message': 'User account disabled successfully.',
                 'user': {
                   'id': 2,
                   'username': 'nimal_pharm',
@@ -356,19 +381,19 @@ void main() {
             200,
           );
         }
-        if (request.method == 'PATCH' &&
-            request.url.path == '/api/users/2/role') {
-          expect(jsonDecode(request.body), {'role': 'admin'});
+        if (request.method == 'PUT' &&
+            request.url.path == '/api/admin/users/2') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
           return http.Response(
             jsonEncode({
               'success': true,
               'data': {
-                'message': 'User role successfully updated to "admin".',
+                'message': 'User updated successfully.',
                 'user': {
                   'id': 2,
-                  'username': 'nimal_pharm',
-                  'role': 'admin',
-                  'is_active': true,
+                  'username': body['username'] ?? 'nimal_pharm',
+                  'role': body['role'] ?? 'admin',
+                  'is_active': body['is_active'] ?? true,
                   'token_version': 3,
                 },
               },
@@ -390,8 +415,19 @@ void main() {
       expect(users, hasLength(1));
       expect(users.first.username, 'admin');
 
-      final statusRes = await service.updateUserStatus(2, isActive: false);
-      expect(statusRes.user.isActive, isFalse);
+      final created = await service.createUser(
+        username: 'ruwan_pharm',
+        password: 'StrongPassword1!',
+        role: 'pharmacist',
+      );
+      expect(created.user.id, 5);
+      expect(created.user.username, 'ruwan_pharm');
+
+      final disableRes = await service.updateUserStatus(2, isActive: false);
+      expect(disableRes.user.isActive, isFalse);
+
+      final activateRes = await service.updateUserStatus(2, isActive: true);
+      expect(activateRes.user.isActive, isTrue);
 
       final roleRes = await service.updateUserRole(2, role: 'admin');
       expect(roleRes.user.isAdmin, isTrue);
@@ -399,9 +435,11 @@ void main() {
       expect(
         calls,
         [
-          'GET /api/users',
-          'PATCH /api/users/2/status',
-          'PATCH /api/users/2/role',
+          'GET /api/admin/users',
+          'POST /api/admin/users',
+          'PATCH /api/admin/users/2/disable',
+          'PUT /api/admin/users/2',
+          'PUT /api/admin/users/2',
         ],
       );
     });
