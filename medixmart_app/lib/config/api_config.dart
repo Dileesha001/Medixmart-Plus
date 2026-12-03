@@ -13,20 +13,8 @@ class ApiConfig {
   /// `http://192.168.1.100:3000`).
   static String customHost = '';
 
-  static String get baseUrl {
-    final trimmed = customHost.trim();
-    if (trimmed.isNotEmpty) {
-      if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-        final normalized = trimmed.endsWith('/')
-            ? trimmed.substring(0, trimmed.length - 1)
-            : trimmed;
-        return normalized.endsWith('/api') ? normalized : '$normalized/api';
-      }
-      final hostWithPort =
-          trimmed.contains(':') ? trimmed : '$trimmed:$defaultPort';
-      return 'http://$hostWithPort/api';
-    }
-
+  /// Platform default API base URL used when [customHost] is empty.
+  static String get defaultBaseUrl {
     if (kIsWeb) {
       return 'http://localhost:$defaultPort/api';
     }
@@ -36,6 +24,73 @@ class ApiConfig {
     }
 
     return 'http://127.0.0.1:$defaultPort/api';
+  }
+
+  /// Active API base URL taking any saved [customHost] override into account.
+  static String get baseUrl => resolveBaseUrl(customHost);
+
+  /// Resolves a candidate [rawHost] string into a normalized `/api` base URL
+  /// without mutating [customHost].
+  static String resolveBaseUrl(String rawHost) {
+    final trimmed = rawHost.trim();
+    if (trimmed.isEmpty) {
+      return defaultBaseUrl;
+    }
+
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      var normalized = trimmed;
+      while (normalized.endsWith('/')) {
+        normalized = normalized.substring(0, normalized.length - 1);
+      }
+      return normalized.endsWith('/api') ? normalized : '$normalized/api';
+    }
+
+    var bare = trimmed;
+    while (bare.endsWith('/')) {
+      bare = bare.substring(0, bare.length - 1);
+    }
+    if (bare.endsWith('/api')) {
+      bare = bare.substring(0, bare.length - 4);
+    }
+    final hostWithPort = bare.contains(':') ? bare : '$bare:$defaultPort';
+    return 'http://$hostWithPort/api';
+  }
+
+  /// Validates a user-entered [rawHost] string before saving or probing.
+  ///
+  /// Returns `null` if valid (blank input is allowed and falls back to
+  /// [defaultBaseUrl]). Returns a user-friendly validation message otherwise.
+  static String? validateHostInput(String rawHost) {
+    final trimmed = rawHost.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+
+    if (RegExp(r'\s').hasMatch(trimmed)) {
+      return 'Server address cannot contain spaces.';
+    }
+
+    if (trimmed.contains('://') &&
+        !trimmed.startsWith('http://') &&
+        !trimmed.startsWith('https://')) {
+      return 'Only http:// or https:// addresses are supported.';
+    }
+
+    final candidate =
+        trimmed.startsWith('http://') || trimmed.startsWith('https://')
+            ? trimmed
+            : 'http://$trimmed';
+
+    final uri = Uri.tryParse(candidate);
+    if (uri == null || uri.host.isEmpty) {
+      return 'Enter a valid LAN IP or URL (e.g. 192.168.1.100 or 192.168.1.100:3000).';
+    }
+
+    if (uri.hasPort && (uri.port < 1 || uri.port > 65535)) {
+      return 'Port number must be between 1 and 65535.';
+    }
+
+    return null;
   }
 
   static const Duration connectTimeout = Duration(seconds: 5);

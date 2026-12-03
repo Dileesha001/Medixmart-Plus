@@ -3,7 +3,7 @@ import '../models/api_exception.dart';
 import '../models/staff_user_model.dart';
 import '../services/staff_user_service.dart';
 
-/// State provider for Admin staff user management (`GET/PATCH /api/users`).
+/// State provider for Admin staff user management (`/api/admin/users`).
 class StaffUserProvider extends ChangeNotifier {
   final StaffUserService _service;
 
@@ -12,6 +12,7 @@ class StaffUserProvider extends ChangeNotifier {
   StaffStatusFilter _statusFilter = StaffStatusFilter.all;
   bool _isLoading = false;
   bool _isRefreshing = false;
+  bool _isCreatingUser = false;
   bool _hasLoadedOnce = false;
   String? _errorMessage;
   ApiException? _actionError;
@@ -27,6 +28,7 @@ class StaffUserProvider extends ChangeNotifier {
   StaffStatusFilter get statusFilter => _statusFilter;
   bool get isLoading => _isLoading;
   bool get isRefreshing => _isRefreshing;
+  bool get isCreatingUser => _isCreatingUser;
   bool get hasLoadedOnce => _hasLoadedOnce;
   String? get errorMessage => _errorMessage;
   ApiException? get actionError => _actionError;
@@ -123,6 +125,71 @@ class StaffUserProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Creates a new staff account via `POST /api/admin/users` and inserts it
+  /// into the local user list ordered by ID.
+  Future<StaffUserUpdateResult?> createUser({
+    required String username,
+    required String password,
+    required String role,
+    bool isActive = true,
+  }) async {
+    if (_isCreatingUser) return null;
+    final epoch = _resetEpoch;
+    _isCreatingUser = true;
+    _actionError = null;
+    notifyListeners();
+
+    try {
+      final result = await _service.createUser(
+        username: username,
+        password: password,
+        role: role,
+        isActive: isActive,
+      );
+      if (epoch != _resetEpoch) return null;
+      _mergeUpdatedUser(result.user);
+      return result;
+    } finally {
+      if (epoch == _resetEpoch) {
+        _isCreatingUser = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Updates an existing staff account via `PUT /api/admin/users/:id`.
+  Future<StaffUserUpdateResult?> updateUser(
+    int userId, {
+    String? username,
+    String? role,
+    bool? isActive,
+    String? password,
+  }) async {
+    if (_mutatingUserIds.contains(userId)) return null;
+    final epoch = _resetEpoch;
+    _mutatingUserIds.add(userId);
+    _actionError = null;
+    notifyListeners();
+
+    try {
+      final result = await _service.updateUser(
+        userId,
+        username: username,
+        role: role,
+        isActive: isActive,
+        password: password,
+      );
+      if (epoch != _resetEpoch) return null;
+      _mergeUpdatedUser(result.user);
+      return result;
+    } finally {
+      if (epoch == _resetEpoch) {
+        _mutatingUserIds.remove(userId);
+        notifyListeners();
+      }
+    }
+  }
+
   Future<StaffUserUpdateResult?> updateUserStatus(
     int userId, {
     required bool isActive,
@@ -196,6 +263,7 @@ class StaffUserProvider extends ChangeNotifier {
             role: updated.role,
             isActive: updated.isActive,
             tokenVersion: updated.tokenVersion,
+            passwordChangedAt: updated.passwordChangedAt,
             updatedAt: updated.updatedAt,
           ),
         );
@@ -206,6 +274,7 @@ class StaffUserProvider extends ChangeNotifier {
     }
     if (!replaced) {
       next.add(updated);
+      next.sort((a, b) => a.id.compareTo(b.id));
     }
     _users = List.unmodifiable(next);
   }
@@ -218,6 +287,7 @@ class StaffUserProvider extends ChangeNotifier {
     _statusFilter = StaffStatusFilter.all;
     _isLoading = false;
     _isRefreshing = false;
+    _isCreatingUser = false;
     _hasLoadedOnce = false;
     _errorMessage = null;
     _actionError = null;

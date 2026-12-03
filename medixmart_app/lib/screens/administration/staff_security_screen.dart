@@ -3,9 +3,11 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import '../../config/app_assets.dart';
 import '../../config/app_theme.dart';
+import '../../models/admin_models.dart';
 import '../../models/api_exception.dart';
 import '../../models/dashboard_models.dart';
 import '../../models/staff_user_model.dart';
+import '../../providers/admin_workspace_provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/staff_user_provider.dart';
 import '../../utils/formatters.dart';
@@ -15,6 +17,9 @@ import '../../widgets/mm_feedback_states.dart';
 import '../../widgets/mm_input_field.dart';
 import '../../widgets/pos_search_bar.dart';
 import '../../widgets/status_badge.dart';
+import 'audit_logs_view.dart';
+import 'pharmacy_settings_view.dart';
+import 'staff_account_dialog.dart';
 
 abstract final class _StaffBreakpoints {
   static const double compactHeader = 760.0;
@@ -64,6 +69,51 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
   String? _formBannerError;
 
   bool _staffLoadQueued = false;
+  AdminWorkspaceTab _fallbackTab = AdminWorkspaceTab.staffAndSecurity;
+
+  AdminWorkspaceTab _resolveActiveTab(
+    AdminWorkspaceProvider? workspace, {
+    required bool isAdmin,
+  }) {
+    final current = workspace?.activeTab ?? _fallbackTab;
+    if (!isAdmin && current == AdminWorkspaceTab.auditLogs) {
+      return AdminWorkspaceTab.staffAndSecurity;
+    }
+    return current;
+  }
+
+  void _selectTab(
+    AdminWorkspaceProvider? workspace,
+    AdminWorkspaceTab tab, {
+    required bool isAdmin,
+  }) {
+    if (!isAdmin && tab == AdminWorkspaceTab.auditLogs) return;
+    if (workspace != null) {
+      workspace.setActiveTab(tab);
+      if (isAdmin && tab == AdminWorkspaceTab.settings) {
+        workspace.ensureSettingsLoaded();
+      } else if (isAdmin && tab == AdminWorkspaceTab.auditLogs) {
+        workspace.ensureAuditLogsLoaded();
+      }
+    } else {
+      setState(() => _fallbackTab = tab);
+    }
+  }
+
+  Future<void> _handleRefreshCurrentTab({
+    required AdminWorkspaceProvider? workspace,
+    required StaffUserProvider? staffProvider,
+    required AdminWorkspaceTab activeTab,
+  }) async {
+    switch (activeTab) {
+      case AdminWorkspaceTab.staffAndSecurity:
+        await staffProvider?.refresh();
+      case AdminWorkspaceTab.settings:
+        await workspace?.refreshSettings();
+      case AdminWorkspaceTab.auditLogs:
+        await workspace?.refreshAuditLogs();
+    }
+  }
 
   @override
   void initState() {
@@ -229,6 +279,7 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
         isActive: nextActive,
       );
       if (!mounted || result == null) return;
+      context.read<AdminWorkspaceProvider?>()?.markAuditLogsStale();
 
       if (authProvider?.user?.id == staff.id) {
         await authProvider!.handleSessionRevoked(
@@ -247,6 +298,70 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
       if (!mounted) return;
       _showSnackBar('Unable to update staff status.', isError: true);
     }
+  }
+
+  Future<void> _handleCreateStaff() async {
+    final staffProvider = context.read<StaffUserProvider?>();
+    if (staffProvider == null) return;
+
+    final result = await showCreateStaffAccountDialog(
+      context,
+      onCreate: ({
+        required username,
+        required password,
+        required role,
+        required isActive,
+      }) =>
+          staffProvider.createUser(
+        username: username,
+        password: password,
+        role: role,
+        isActive: isActive,
+      ),
+    );
+    if (!mounted || result == null) return;
+    context.read<AdminWorkspaceProvider?>()?.markAuditLogsStale();
+    _showSnackBar(result.message);
+  }
+
+  Future<void> _handleEditStaff(StaffUserModel staff) async {
+    final staffProvider = context.read<StaffUserProvider?>();
+    final authProvider = context.read<AuthProvider?>();
+    if (staffProvider == null) return;
+
+    var securityFieldChanged = false;
+    final result = await showEditStaffAccountDialog(
+      context,
+      staff: staff,
+      onEdit: (
+        userId, {
+        username,
+        role,
+        isActive,
+        password,
+      }) {
+        securityFieldChanged = (role != null && role != staff.role) ||
+            (isActive != null && isActive != staff.isActive) ||
+            (password != null && password.isNotEmpty);
+        return staffProvider.updateUser(
+          userId,
+          username: username,
+          role: role,
+          isActive: isActive,
+          password: password,
+        );
+      },
+    );
+    if (!mounted || result == null) return;
+    context.read<AdminWorkspaceProvider?>()?.markAuditLogsStale();
+
+    if (authProvider?.user?.id == staff.id && securityFieldChanged) {
+      await authProvider!.handleSessionRevoked(
+        'Your account credentials or permissions changed. Please sign in again.',
+      );
+      return;
+    }
+    _showSnackBar(result.message);
   }
 
   Future<void> _handleSwitchRole(StaffUserModel staff) async {
@@ -280,6 +395,7 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
         role: targetRole,
       );
       if (!mounted || result == null) return;
+      context.read<AdminWorkspaceProvider?>()?.markAuditLogsStale();
 
       if (authProvider?.user?.id == staff.id) {
         await authProvider!.handleSessionRevoked(
@@ -304,8 +420,10 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
   Widget build(BuildContext context) {
     final authProvider = context.watch<AuthProvider?>();
     final staffProvider = context.watch<StaffUserProvider?>();
+    final workspaceProvider = context.watch<AdminWorkspaceProvider?>();
     final authUser = authProvider?.user;
     final isAdmin = authUser?.isAdmin == true;
+    final activeTab = _resolveActiveTab(workspaceProvider, isAdmin: isAdmin);
 
     final currentStaffRecord = staffProvider?.findUserById(authUser?.id);
     final effectiveLastPwdChange =
@@ -320,12 +438,98 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
         final verticalPadding = isCompact ? MmSpacing.lg : MmSpacing.xxl;
         final useDesktopSplit = areaWidth >= _StaffBreakpoints.desktopSplit;
 
+        final Widget tabBody;
+        if (activeTab == AdminWorkspaceTab.settings) {
+          tabBody = PharmacySettingsView(
+            isAdmin: isAdmin,
+            areaWidth: areaWidth,
+            onSuccessMessage: (msg) => _showSnackBar(msg),
+            onErrorMessage: (msg) => _showSnackBar(msg, isError: true),
+          );
+        } else if (isAdmin && activeTab == AdminWorkspaceTab.auditLogs) {
+          tabBody = AuditLogsView(areaWidth: areaWidth);
+        } else {
+          tabBody = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (isAdmin && staffProvider != null) ...[
+                _buildKpiSection(
+                  areaWidth: areaWidth,
+                  staffProvider: staffProvider,
+                  lastPwdChange: effectiveLastPwdChange,
+                ),
+                SizedBox(
+                  height: isCompact ? MmSpacing.lg : MmSpacing.xl,
+                ),
+              ],
+              if (isAdmin && staffProvider != null)
+                useDesktopSplit
+                    ? Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            width: 344,
+                            child: _buildChangePasswordCard(
+                              isCompact: false,
+                              isSubmitting:
+                                  authProvider?.isChangingPassword ?? false,
+                            ),
+                          ),
+                          const SizedBox(width: MmSpacing.xl),
+                          Expanded(
+                            child: _buildStaffAccountsCard(
+                              staffProvider: staffProvider,
+                              currentUserId: authUser?.id,
+                              useTableLayout: true,
+                              isCompact: false,
+                            ),
+                          ),
+                        ],
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildChangePasswordCard(
+                            isCompact: isCompact,
+                            isSubmitting:
+                                authProvider?.isChangingPassword ?? false,
+                          ),
+                          SizedBox(
+                            height: isCompact ? MmSpacing.lg : MmSpacing.xl,
+                          ),
+                          _buildStaffAccountsCard(
+                            staffProvider: staffProvider,
+                            currentUserId: authUser?.id,
+                            useTableLayout:
+                                areaWidth - (horizontalPadding * 2) >=
+                                    _StaffBreakpoints.tableLayout,
+                            isCompact: isCompact,
+                          ),
+                        ],
+                      )
+              else
+                Align(
+                  alignment: Alignment.topCenter,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 480),
+                    child: _buildChangePasswordCard(
+                      isCompact: isCompact,
+                      isSubmitting: authProvider?.isChangingPassword ?? false,
+                    ),
+                  ),
+                ),
+            ],
+          );
+        }
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _buildHeader(
               isCompact: isCompact,
               isAdmin: isAdmin,
+              activeTab: activeTab,
+              workspaceProvider: workspaceProvider,
               staffProvider: staffProvider,
             ),
             Expanded(
@@ -334,80 +538,7 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
                   horizontal: horizontalPadding,
                   vertical: verticalPadding,
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (isAdmin && staffProvider != null) ...[
-                      _buildKpiSection(
-                        areaWidth: areaWidth,
-                        staffProvider: staffProvider,
-                        lastPwdChange: effectiveLastPwdChange,
-                      ),
-                      SizedBox(
-                        height: isCompact ? MmSpacing.lg : MmSpacing.xl,
-                      ),
-                    ],
-                    if (isAdmin && staffProvider != null)
-                      useDesktopSplit
-                          ? Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                SizedBox(
-                                  width: 368,
-                                  child: _buildChangePasswordCard(
-                                    isCompact: false,
-                                    isSubmitting:
-                                        authProvider?.isChangingPassword ??
-                                            false,
-                                  ),
-                                ),
-                                const SizedBox(width: MmSpacing.xl),
-                                Expanded(
-                                  child: _buildStaffAccountsCard(
-                                    staffProvider: staffProvider,
-                                    currentUserId: authUser?.id,
-                                    useTableLayout: true,
-                                    isCompact: false,
-                                  ),
-                                ),
-                              ],
-                            )
-                          : Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                _buildChangePasswordCard(
-                                  isCompact: isCompact,
-                                  isSubmitting:
-                                      authProvider?.isChangingPassword ?? false,
-                                ),
-                                SizedBox(
-                                  height:
-                                      isCompact ? MmSpacing.lg : MmSpacing.xl,
-                                ),
-                                _buildStaffAccountsCard(
-                                  staffProvider: staffProvider,
-                                  currentUserId: authUser?.id,
-                                  useTableLayout: areaWidth -
-                                          (horizontalPadding * 2) >=
-                                      _StaffBreakpoints.tableLayout,
-                                  isCompact: isCompact,
-                                ),
-                              ],
-                            )
-                    else
-                      Align(
-                        alignment: Alignment.topCenter,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 480),
-                          child: _buildChangePasswordCard(
-                            isCompact: isCompact,
-                            isSubmitting:
-                                authProvider?.isChangingPassword ?? false,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
+                child: tabBody,
               ),
             ),
           ],
@@ -419,10 +550,23 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
   Widget _buildHeader({
     required bool isCompact,
     required bool isAdmin,
+    required AdminWorkspaceTab activeTab,
+    required AdminWorkspaceProvider? workspaceProvider,
     required StaffUserProvider? staffProvider,
   }) {
-    final isRefreshing =
-        staffProvider != null && (staffProvider.isLoading || staffProvider.isRefreshing);
+    final isRefreshing = switch (activeTab) {
+      AdminWorkspaceTab.staffAndSecurity =>
+        staffProvider != null &&
+            (staffProvider.isLoading || staffProvider.isRefreshing),
+      AdminWorkspaceTab.settings =>
+        workspaceProvider != null &&
+            (workspaceProvider.isLoadingSettings ||
+                workspaceProvider.isRefreshingSettings),
+      AdminWorkspaceTab.auditLogs =>
+        workspaceProvider != null &&
+            (workspaceProvider.isLoadingAuditLogs ||
+                workspaceProvider.isRefreshingAuditLogs),
+    };
 
     if (isCompact) {
       return Container(
@@ -439,69 +583,99 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
             ),
           ),
         ),
-        child: Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            if (widget.showMenuButton) ...[
-              InkWell(
-                key: const Key('dashboard_menu_button'),
-                onTap: widget.onOpenDrawer,
-                borderRadius: BorderRadius.circular(MmRadius.md),
-                child: Padding(
-                  padding: const EdgeInsets.all(MmSpacing.xs),
-                  child: SvgPicture.asset(
-                    AppAssets.iconMenu,
-                    width: 20,
-                    height: 20,
-                  ),
-                ),
-              ),
-              const SizedBox(width: MmSpacing.sm),
-            ],
-            Expanded(
-              child: Text(
-                isAdmin ? 'Staff & Security' : 'Account Security',
-                style: MmTypography.headingH4,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            if (isAdmin && staffProvider != null)
-              Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  key: const Key('staff_refresh_button'),
-                  onTap: isRefreshing ? null : () => staffProvider.refresh(),
-                  borderRadius: BorderRadius.circular(MmRadius.md),
-                  child: Container(
-                    width: 34,
-                    height: 34,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: MmColors.bgSubtle,
-                      borderRadius: BorderRadius.circular(MmRadius.md),
-                      border: Border.all(
-                        color: MmColors.borderDefault,
-                        width: MmElevation.strokeThin,
+            Row(
+              children: [
+                if (widget.showMenuButton) ...[
+                  InkWell(
+                    key: const Key('dashboard_menu_button'),
+                    onTap: widget.onOpenDrawer,
+                    borderRadius: BorderRadius.circular(MmRadius.md),
+                    child: Padding(
+                      padding: const EdgeInsets.all(MmSpacing.xs),
+                      child: SvgPicture.asset(
+                        AppAssets.iconMenu,
+                        width: 20,
+                        height: 20,
                       ),
                     ),
-                    child: isRefreshing
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              valueColor: AlwaysStoppedAnimation<Color>(
-                                MmColors.bgBrand,
-                              ),
-                            ),
-                          )
-                        : SvgPicture.asset(
-                            AppAssets.iconRefresh,
-                            width: 16,
-                            height: 16,
-                          ),
+                  ),
+                  const SizedBox(width: MmSpacing.sm),
+                ],
+                Expanded(
+                  child: Text(
+                    isAdmin ? 'Administration' : 'Account Security',
+                    style: MmTypography.headingH4,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
-              ),
+                if (isAdmin)
+                  const StatusBadge(
+                    label: 'Admin',
+                    tone: StatusTone.inStock,
+                    showDot: true,
+                  )
+                else
+                  const _InfoPillBadge(label: 'Pharmacist'),
+                if (isAdmin && staffProvider != null) ...[
+                  const SizedBox(width: MmSpacing.sm),
+                  Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      key: const Key('staff_refresh_button'),
+                      onTap: isRefreshing
+                          ? null
+                          : () => _handleRefreshCurrentTab(
+                                workspace: workspaceProvider,
+                                staffProvider: staffProvider,
+                                activeTab: activeTab,
+                              ),
+                      borderRadius: BorderRadius.circular(MmRadius.md),
+                      child: Container(
+                        width: 34,
+                        height: 34,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: MmColors.bgSubtle,
+                          borderRadius: BorderRadius.circular(MmRadius.md),
+                          border: Border.all(
+                            color: MmColors.borderDefault,
+                            width: MmElevation.strokeThin,
+                          ),
+                        ),
+                        child: isRefreshing
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  valueColor: AlwaysStoppedAnimation<Color>(
+                                    MmColors.bgBrand,
+                                  ),
+                                ),
+                              )
+                            : SvgPicture.asset(
+                                AppAssets.iconRefresh,
+                                width: 16,
+                                height: 16,
+                              ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: MmSpacing.sm),
+            _buildWorkspaceTabBar(
+              isAdmin: isAdmin,
+              activeTab: activeTab,
+              workspaceProvider: workspaceProvider,
+              compactLabels: true,
+              fullWidth: true,
+            ),
           ],
         ),
       );
@@ -542,20 +716,19 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
           Expanded(
             child: Wrap(
               crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: MmSpacing.md,
-              runSpacing: MmSpacing.xs,
+              spacing: MmSpacing.lg,
+              runSpacing: MmSpacing.sm,
               children: [
                 Text(
-                  isAdmin ? 'Staff & Account Security' : 'Account Security',
+                  isAdmin ? 'Administration' : 'Account Security',
                   style: MmTypography.headingH2,
                 ),
-                Text(
-                  isAdmin
-                      ? 'Manage credentials & pharmacy staff access'
-                      : 'Manage your account password & active sessions',
-                  style: MmTypography.bodySmall.copyWith(
-                    color: MmColors.textMuted,
-                  ),
+                _buildWorkspaceTabBar(
+                  isAdmin: isAdmin,
+                  activeTab: activeTab,
+                  workspaceProvider: workspaceProvider,
+                  compactLabels: false,
+                  fullWidth: false,
                 ),
               ],
             ),
@@ -582,11 +755,88 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
               variant: MmButtonVariant.secondary,
               size: MmButtonSize.medium,
               isLoading: isRefreshing,
-              onPressed: () => staffProvider.refresh(),
+              onPressed: () => _handleRefreshCurrentTab(
+                workspace: workspaceProvider,
+                staffProvider: staffProvider,
+                activeTab: activeTab,
+              ),
             ),
           ],
         ],
       ),
+    );
+  }
+
+  Widget _buildWorkspaceTabBar({
+    required bool isAdmin,
+    required AdminWorkspaceTab activeTab,
+    required AdminWorkspaceProvider? workspaceProvider,
+    required bool compactLabels,
+    required bool fullWidth,
+  }) {
+    final items = isAdmin
+        ? [
+            (
+              key: const Key('admin_tab_staff'),
+              tab: AdminWorkspaceTab.staffAndSecurity,
+              label: compactLabels ? 'Staff' : 'Staff & Security',
+            ),
+            (
+              key: const Key('admin_tab_settings'),
+              tab: AdminWorkspaceTab.settings,
+              label: 'Settings',
+            ),
+            (
+              key: const Key('admin_tab_audit'),
+              tab: AdminWorkspaceTab.auditLogs,
+              label: 'Audit Logs',
+            ),
+          ]
+        : [
+            (
+              key: const Key('admin_tab_staff'),
+              tab: AdminWorkspaceTab.staffAndSecurity,
+              label: 'Account Security',
+            ),
+            (
+              key: const Key('admin_tab_settings'),
+              tab: AdminWorkspaceTab.settings,
+              label: 'Server Connection',
+            ),
+          ];
+
+    final row = Row(
+      mainAxisSize: fullWidth ? MainAxisSize.max : MainAxisSize.min,
+      children: [
+        for (var i = 0; i < items.length; i++) ...[
+          if (i > 0) const SizedBox(width: MmSpacing.xs),
+          _WorkspaceTabPill(
+            key: items[i].key,
+            label: items[i].label,
+            isActive: activeTab == items[i].tab,
+            expand: fullWidth,
+            onTap: () => _selectTab(
+              workspaceProvider,
+              items[i].tab,
+              isAdmin: isAdmin,
+            ),
+          ),
+        ],
+      ],
+    );
+
+    return Container(
+      padding: const EdgeInsets.all(MmSpacing.xs),
+      decoration: BoxDecoration(
+        color: MmColors.bgSubtle,
+        borderRadius: BorderRadius.circular(MmRadius.md),
+      ),
+      child: fullWidth
+          ? row
+          : SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: row,
+            ),
     );
   }
 
@@ -1091,7 +1341,7 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
                     ),
                     const SizedBox(height: MmSpacing.xxs),
                     Text(
-                      'Manage staff roles and active terminal access',
+                      'Create, edit, change roles, or disable accounts',
                       style: MmTypography.bodySmall.copyWith(
                         color: MmColors.textSecondary,
                       ),
@@ -1099,11 +1349,14 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
                   ],
                 ),
               ),
-              Text(
-                'Showing ${filtered.length} of ${staffProvider.totalCount} staff',
-                style: MmTypography.bodySmall.copyWith(
-                  color: MmColors.textMuted,
-                ),
+              const SizedBox(width: MmSpacing.md),
+              MmButton(
+                key: const Key('staff_add_button'),
+                label: 'Add Staff',
+                leadingIconAsset: AppAssets.iconPlusSm,
+                variant: MmButtonVariant.primary,
+                size: MmButtonSize.small,
+                onPressed: _handleCreateStaff,
               ),
             ],
           ),
@@ -1289,6 +1542,7 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
               user: filtered[i],
               isCurrentUser: filtered[i].id == currentUserId,
               isMutating: staffProvider.isMutatingUser(filtered[i].id),
+              onEdit: () => _handleEditStaff(filtered[i]),
               onSwitchRole: () => _handleSwitchRole(filtered[i]),
               onToggleStatus: () => _handleToggleStatus(filtered[i]),
             ),
@@ -1365,7 +1619,7 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
                   ),
                   const SizedBox(width: MmSpacing.sm),
                   SizedBox(
-                    width: 168,
+                    width: 218,
                     child: Text(
                       'ACTIONS',
                       textAlign: TextAlign.right,
@@ -1383,6 +1637,7 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
                 isCurrentUser: filtered[i].id == currentUserId,
                 isMutating: staffProvider.isMutatingUser(filtered[i].id),
                 showBottomBorder: i < filtered.length - 1,
+                onEdit: () => _handleEditStaff(filtered[i]),
                 onSwitchRole: () => _handleSwitchRole(filtered[i]),
                 onToggleStatus: () => _handleToggleStatus(filtered[i]),
               ),
@@ -1398,6 +1653,7 @@ class _StaffTableRow extends StatelessWidget {
   final bool isCurrentUser;
   final bool isMutating;
   final bool showBottomBorder;
+  final VoidCallback onEdit;
   final VoidCallback onSwitchRole;
   final VoidCallback onToggleStatus;
 
@@ -1406,6 +1662,7 @@ class _StaffTableRow extends StatelessWidget {
     required this.isCurrentUser,
     required this.isMutating,
     required this.showBottomBorder,
+    required this.onEdit,
     required this.onSwitchRole,
     required this.onToggleStatus,
   });
@@ -1542,13 +1799,20 @@ class _StaffTableRow extends StatelessWidget {
           ),
           const SizedBox(width: MmSpacing.sm),
           SizedBox(
-            width: 168,
+            width: 218,
             child: Wrap(
               alignment: WrapAlignment.end,
               crossAxisAlignment: WrapCrossAlignment.center,
               spacing: MmSpacing.xs,
               runSpacing: MmSpacing.xs,
               children: [
+                MmButton(
+                  key: Key('staff_edit_btn_${user.id}'),
+                  label: 'Edit',
+                  variant: MmButtonVariant.secondary,
+                  size: MmButtonSize.small,
+                  onPressed: isMutating ? null : onEdit,
+                ),
                 MmButton(
                   key: Key('staff_role_btn_${user.id}'),
                   label: user.isAdmin ? 'Demote' : 'Promote',
@@ -1579,6 +1843,7 @@ class _StaffMobileCard extends StatelessWidget {
   final StaffUserModel user;
   final bool isCurrentUser;
   final bool isMutating;
+  final VoidCallback onEdit;
   final VoidCallback onSwitchRole;
   final VoidCallback onToggleStatus;
 
@@ -1586,6 +1851,7 @@ class _StaffMobileCard extends StatelessWidget {
     required this.user,
     required this.isCurrentUser,
     required this.isMutating,
+    required this.onEdit,
     required this.onSwitchRole,
     required this.onToggleStatus,
   });
@@ -1703,6 +1969,14 @@ class _StaffMobileCard extends StatelessWidget {
           const SizedBox(height: MmSpacing.md),
           Row(
             children: [
+              MmButton(
+                key: Key('staff_edit_btn_${user.id}'),
+                label: 'Edit',
+                variant: MmButtonVariant.secondary,
+                size: MmButtonSize.small,
+                onPressed: isMutating ? null : onEdit,
+              ),
+              const SizedBox(width: MmSpacing.sm),
               Expanded(
                 child: MmButton(
                   key: Key('staff_role_btn_${user.id}'),
@@ -2067,4 +2341,55 @@ Future<bool> _showStaffActionDialog(
     },
   );
   return result ?? false;
+}
+
+
+class _WorkspaceTabPill extends StatelessWidget {
+  final String label;
+  final bool isActive;
+  final bool expand;
+  final VoidCallback onTap;
+
+  const _WorkspaceTabPill({
+    super.key,
+    required this.label,
+    required this.isActive,
+    required this.expand,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final pill = Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(MmRadius.sm),
+        child: Container(
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(
+            horizontal: MmSpacing.md,
+            vertical: 6,
+          ),
+          decoration: isActive
+              ? BoxDecoration(
+                  color: MmColors.bgSurface,
+                  borderRadius: BorderRadius.circular(MmRadius.sm),
+                  boxShadow: MmElevation.xs,
+                )
+              : null,
+          child: Text(
+            label,
+            style: MmTypography.labelMedium.copyWith(
+              color: isActive ? MmColors.textBrand : MmColors.textSecondary,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      ),
+    );
+
+    return expand ? Expanded(child: pill) : pill;
+  }
 }

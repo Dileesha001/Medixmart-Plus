@@ -1,7 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import '../config/api_config.dart';
 import '../models/user_model.dart';
 import '../services/auth_service.dart';
+import 'server_config_provider.dart';
 
 enum AuthStatus { uninitialized, authenticated, unauthenticated, loading }
 
@@ -43,6 +45,7 @@ class AuthProvider extends ChangeNotifier {
   UserModel? _user;
   String? _token;
   String? _errorMessage;
+  bool _isNetworkError = false;
   DateTime? _lastPasswordChangedAt;
 
   AuthProvider({
@@ -65,12 +68,14 @@ class AuthProvider extends ChangeNotifier {
   UserModel? get user => _user;
   String? get token => _token;
   String? get errorMessage => _errorMessage;
+  bool get isNetworkError => _isNetworkError;
   DateTime? get lastPasswordChangedAt => _lastPasswordChangedAt;
   bool get isAuthenticated => _status == AuthStatus.authenticated;
 
   void clearError() {
-    if (_errorMessage == null) return;
+    if (_errorMessage == null && !_isNetworkError) return;
     _errorMessage = null;
+    _isNetworkError = false;
     notifyListeners();
   }
 
@@ -81,6 +86,19 @@ class AuthProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
+      // Restore any persisted LAN server host before verifying the session.
+      try {
+        final savedHost = await _storage.read(ServerConfigProvider.storageKey);
+        if (savedHost != null) {
+          final normalized = savedHost.trim();
+          if (ApiConfig.validateHostInput(normalized) == null) {
+            ApiConfig.customHost = normalized;
+          }
+        }
+      } catch (_) {
+        // Proceed with current ApiConfig.customHost if storage read fails.
+      }
+
       final storedToken = await _storage.read(tokenStorageKey);
       if (storedToken == null || storedToken.isEmpty) {
         _status = AuthStatus.unauthenticated;
@@ -92,15 +110,44 @@ class AuthProvider extends ChangeNotifier {
       _user = verifiedUser;
       _status = AuthStatus.authenticated;
       _errorMessage = null;
-    } catch (_) {
-      try {
-        await _storage.delete(tokenStorageKey);
-      } catch (_) {
-        // Ignore storage cleanup failure during recovery.
+      _isNetworkError = false;
+    } on ApiException catch (e) {
+      final isConnectivityFailure = e.statusCode == 0 ||
+          e.statusCode == 408 ||
+          e.code == 'NETWORK_ERROR' ||
+          e.code == 'REQUEST_TIMEOUT';
+      if (!isConnectivityFailure) {
+        try {
+          await _storage.delete(tokenStorageKey);
+        } catch (_) {
+          // Ignore storage cleanup failure during recovery.
+        }
       }
       _token = null;
       _user = null;
       _status = AuthStatus.unauthenticated;
+      if (isConnectivityFailure && ApiConfig.customHost.trim().isNotEmpty) {
+        _errorMessage =
+            'Unable to reach pharmacy server (${ApiConfig.baseUrl}). Verify Wi-Fi or reset the server address below.';
+        _isNetworkError = true;
+      }
+    } catch (_) {
+      final hasCustomHost = ApiConfig.customHost.trim().isNotEmpty;
+      if (!hasCustomHost) {
+        try {
+          await _storage.delete(tokenStorageKey);
+        } catch (_) {
+          // Ignore storage cleanup failure during recovery.
+        }
+      }
+      _token = null;
+      _user = null;
+      _status = AuthStatus.unauthenticated;
+      if (hasCustomHost) {
+        _errorMessage =
+            'Unable to reach pharmacy server (${ApiConfig.baseUrl}). Verify Wi-Fi or reset the server address below.';
+        _isNetworkError = true;
+      }
     } finally {
       _isRestoringSession = false;
       notifyListeners();
@@ -111,6 +158,7 @@ class AuthProvider extends ChangeNotifier {
     _isRestoringSession = false;
     _status = AuthStatus.loading;
     _errorMessage = null;
+    _isNetworkError = false;
     notifyListeners();
 
     try {
@@ -118,18 +166,24 @@ class AuthProvider extends ChangeNotifier {
       _token = authResponse.token;
       _user = authResponse.user;
       _status = AuthStatus.authenticated;
+      _isNetworkError = false;
 
       await _storage.write(tokenStorageKey, _token!);
       notifyListeners();
       return true;
     } on ApiException catch (e) {
       _errorMessage = e.message;
+      _isNetworkError = e.statusCode == 0 ||
+          e.statusCode == 408 ||
+          e.code == 'NETWORK_ERROR' ||
+          e.code == 'REQUEST_TIMEOUT';
       _status = AuthStatus.unauthenticated;
       notifyListeners();
       return false;
     } catch (_) {
       _errorMessage =
-          'Unable to connect to pharmacy server. Check network connection.';
+          'Unable to reach pharmacy server (${ApiConfig.baseUrl}). Verify Wi-Fi or reset the server address below.';
+      _isNetworkError = true;
       _status = AuthStatus.unauthenticated;
       notifyListeners();
       return false;
@@ -211,6 +265,7 @@ class AuthProvider extends ChangeNotifier {
     _lastPasswordChangedAt = null;
     _status = AuthStatus.unauthenticated;
     _errorMessage = null;
+    _isNetworkError = false;
     notifyListeners();
   }
 
@@ -228,6 +283,7 @@ class AuthProvider extends ChangeNotifier {
     _user = null;
     _lastPasswordChangedAt = null;
     _status = AuthStatus.unauthenticated;
+    _isNetworkError = false;
     _errorMessage = (reason != null && reason.trim().isNotEmpty)
         ? reason
         : 'Your session has expired. Please sign in again.';
