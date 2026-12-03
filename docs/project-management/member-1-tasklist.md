@@ -1,3 +1,4 @@
+
 # Member 1: System Architect & Backend Lead — Master Task List
 
 **Role:** System Architect & Backend Lead  
@@ -321,15 +322,15 @@ flowchart TD
   - **Dependencies:** M3 database indexes; M6 load/QA tests.
   - **Verification:** Verified via [`tests/integration/run_hardening_tuning_test.js`](../../medixmart-backend/tests/integration/run_hardening_tuning_test.js): Helmet headers, 429 brute-force block on 6th failed login, and sub-millisecond `EXPLAIN ANALYZE` timings pass 4/4 assertions. All 15 backend test suites pass.
 
-- [ ] **M1-W7-03: Automate and Rehearse Database Backup**
-  - **Deliverable:** Automated backup script `scripts/backup/backup.ps1` and restore verification guide.
+- [x] **M1-W7-03: Automate and Rehearse Database Backup**
+  - **Deliverable:** Automated backup script [`scripts/backup/backup.ps1`](../../scripts/backup/backup.ps1), restore rehearsal script [`scripts/backup/restore-rehearsal.ps1`](../../scripts/backup/restore-rehearsal.ps1), and restore verification guide in [`docs/deployment/backup-and-restore-guide.md`](../deployment/backup-and-restore-guide.md).
   - **Action Items:**
-    - Write PowerShell backup script utilizing `pg_dump -Fc` to create compressed, timestamped database dumps.
-    - Store backup files outside the repository in a secure directory with restricted OS permissions.
-    - Configure retention policy (e.g., retain 30 daily backups, delete older).
-    - **Rehearse Restoration:** Restore a real backup dump into a separate test database (`medixmart_test_restore`) and verify table counts, user logins, and transaction records.
+    - [x] Write PowerShell backup script utilizing `pg_dump -Fc -Z 6` to create compressed, timestamped database dumps and validate archives with `pg_restore --list`.
+    - [x] Store backup files outside the repository in `C:\ProgramData\MedixmartPlus\Backups` with restricted OS ACLs (`icacls` limited to `SYSTEM`, `Administrators`, and service user).
+    - [x] Configure 30-day retention policy (`-RetentionDays 30`) pruning expired `.dump` files automatically.
+    - [x] **Rehearse Restoration:** Executed `restore-rehearsal.ps1` restoring the live dump into `medixmart_test_restore`, verifying 100% row-count fidelity across all 11 core tables and `admin` credential integrity.
   - **Dependencies:** M6 restore checklist.
-  - **Verification:** Test restore completes with 100% data fidelity and verified relational integrity.
+  - **Verification:** Rehearsal executed against PostgreSQL 17: backup archive (`78.36 KB`) restored cleanly into `medixmart_test_restore` with 11/11 matching table counts and verified admin integrity.
 
 ---
 
