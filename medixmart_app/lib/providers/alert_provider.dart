@@ -17,6 +17,7 @@ class AlertProvider extends ChangeNotifier {
   List<AlertModel> _dashboardPreviewAlerts = const [];
   bool _isDashboardLoading = false;
   bool _hasLoadedDashboardPreview = false;
+  String? _dashboardError;
 
   // Alerts Center list state
   List<AlertModel> _alerts = const [];
@@ -47,6 +48,27 @@ class AlertProvider extends ChangeNotifier {
   List<AlertModel> get dashboardPreviewAlerts => _dashboardPreviewAlerts;
   bool get isDashboardLoading => _isDashboardLoading;
   bool get hasLoadedDashboardPreview => _hasLoadedDashboardPreview;
+  String? get dashboardError => _dashboardError;
+
+  /// Active alerts cached in memory for Dashboard Watchlist cross-referencing
+  /// without issuing extra `/api/alerts` requests.
+  List<AlertModel> get activeAlertsSnapshot {
+    if (!_showResolved &&
+        _typeFilter == null &&
+        _severityFilter == null &&
+        _alerts.isNotEmpty) {
+      final seen = <int>{};
+      final merged = <AlertModel>[];
+      for (final alert in _dashboardPreviewAlerts) {
+        if (!alert.isResolved && seen.add(alert.id)) merged.add(alert);
+      }
+      for (final alert in _alerts) {
+        if (!alert.isResolved && seen.add(alert.id)) merged.add(alert);
+      }
+      return List.unmodifiable(merged);
+    }
+    return _dashboardPreviewAlerts;
+  }
 
   List<AlertModel> get alerts => _alerts;
   PaginationMeta get pagination => _pagination;
@@ -77,10 +99,18 @@ class AlertProvider extends ChangeNotifier {
     await _loadDashboardPreview();
   }
 
+  /// Refreshes summary counters and top 3 active alerts for the Dashboard.
+  /// Guards against overlapping in-flight preview requests.
+  Future<void> refreshDashboardPreview() async {
+    if (_isDashboardLoading) return;
+    await _loadDashboardPreview();
+  }
+
   Future<void> _loadDashboardPreview() async {
     final epoch = _resetEpoch;
     final seq = ++_dashboardSeq;
     _isDashboardLoading = true;
+    _dashboardError = null;
     _safeNotify();
 
     try {
@@ -99,8 +129,14 @@ class AlertProvider extends ChangeNotifier {
       final previewPage = results[1] as PaginatedResponse<AlertModel>;
       _dashboardPreviewAlerts = List.unmodifiable(previewPage.items);
       _hasLoadedDashboardPreview = true;
+      _dashboardError = null;
+    } on ApiException catch (e) {
+      if (epoch != _resetEpoch || seq != _dashboardSeq || _isDisposed) return;
+      _dashboardError = e.message;
     } catch (_) {
-      // Keep Dashboard fallback intact if background preview loading fails.
+      if (epoch != _resetEpoch || seq != _dashboardSeq || _isDisposed) return;
+      _dashboardError =
+          'Unable to load alerts. Please verify server connection and retry.';
     } finally {
       if (epoch == _resetEpoch && seq == _dashboardSeq && !_isDisposed) {
         _isDashboardLoading = false;
@@ -313,6 +349,7 @@ class AlertProvider extends ChangeNotifier {
         _dashboardPreviewAlerts.isNotEmpty ||
         _isDashboardLoading ||
         _hasLoadedDashboardPreview ||
+        _dashboardError != null ||
         _alerts.isNotEmpty ||
         _showResolved ||
         _typeFilter != null ||
@@ -329,6 +366,7 @@ class AlertProvider extends ChangeNotifier {
     _dashboardPreviewAlerts = const [];
     _isDashboardLoading = false;
     _hasLoadedDashboardPreview = false;
+    _dashboardError = null;
 
     _alerts = const [];
     _pagination = const PaginationMeta.empty(limit: defaultPageLimit);

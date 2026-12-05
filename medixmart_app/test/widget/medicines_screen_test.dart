@@ -10,6 +10,7 @@ import 'package:medixmart_app/models/medicine_model.dart';
 import 'package:medixmart_app/models/paginated_response.dart';
 import 'package:medixmart_app/models/user_model.dart';
 import 'package:medixmart_app/providers/auth_provider.dart';
+import 'package:medixmart_app/providers/dashboard_provider.dart';
 import 'package:medixmart_app/providers/medicine_provider.dart';
 import 'package:medixmart_app/screens/medicines/medicines_screen.dart';
 import 'package:medixmart_app/services/api_client.dart';
@@ -739,6 +740,7 @@ void main() {
     await tester.pumpWidget(
       MedixmartApp(
         authProvider: authProvider,
+        dashboardProvider: DashboardProvider(),
         apiClient: apiClient,
         medicineProvider: medicineProvider,
       ),
@@ -969,6 +971,7 @@ void main() {
     await tester.pumpWidget(
       MedixmartApp(
         authProvider: authProvider,
+        dashboardProvider: DashboardProvider(),
         apiClient: apiClient,
         medicineProvider: medicineProvider,
       ),

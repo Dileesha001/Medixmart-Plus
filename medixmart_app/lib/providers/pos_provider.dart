@@ -19,6 +19,7 @@ class PosProvider extends ChangeNotifier {
   final SaleService _saleService;
   final MedicineService _medicineService;
   final Duration searchDebounceDuration;
+  final VoidCallback? onSaleCompleted;
 
   static const int catalogPageLimit = 50;
   static const int historyPageLimit = 20;
@@ -77,6 +78,7 @@ class PosProvider extends ChangeNotifier {
     required SaleService saleService,
     required MedicineService medicineService,
     this.searchDebounceDuration = const Duration(milliseconds: 280),
+    this.onSaleCompleted,
   })  : _saleService = saleService,
         _medicineService = medicineService;
 
@@ -558,6 +560,7 @@ class PosProvider extends ChangeNotifier {
       // Refresh history & catalog in background without blocking the receipt modal
       unawaited(_loadHistory(page: 1));
       unawaited(_loadCatalog(includeCategories: false));
+      onSaleCompleted?.call();
 
       return receipt;
     } on ApiException catch (e) {
@@ -611,6 +614,26 @@ class PosProvider extends ChangeNotifier {
   }
 
   // --- Sales History Operations ---
+
+  /// Switches to the Sales History tab, applies optional drill-down filters,
+  /// resets pagination to page 1, and loads matching sales.
+  Future<void> openHistoryWithFilters({
+    SalePaymentType? paymentType,
+    SalePaymentStatus? paymentStatus,
+    DateTime? dateFrom,
+    DateTime? dateTo,
+  }) async {
+    _activeTab = PosWorkspaceTab.history;
+    _mobileTab = PosMobileTab.history;
+    _historySearchQuery = '';
+    _paymentTypeFilter = paymentType;
+    _paymentStatusFilter = paymentStatus;
+    _dateFrom = dateFrom;
+    _dateTo = dateTo;
+    _historyPage = 1;
+    await _loadHistory(page: 1);
+  }
+
   Future<void> refreshHistory() async {
     await _loadHistory(page: _historyPage);
   }
