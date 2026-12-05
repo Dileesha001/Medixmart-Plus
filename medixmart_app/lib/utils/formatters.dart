@@ -44,6 +44,70 @@ abstract final class MmFormatters {
     'Dec',
   ];
 
+  static const List<String> _weekdayNames = [
+    'Mon',
+    'Tue',
+    'Wed',
+    'Thu',
+    'Fri',
+    'Sat',
+    'Sun',
+  ];
+
+  /// Formats a [DateTime] in local time as a 3-letter weekday (`Mon`..`Sun`).
+  static String shortWeekday(DateTime dt) {
+    final local = dt.toLocal();
+    return _weekdayNames[local.weekday - 1];
+  }
+
+  /// Formats a [DateTime] in local time as `DDD, DD Mon YYYY` (e.g. `Sat, 05 Dec 2026`).
+  static String weekdayDayMonthYear(DateTime dt) {
+    final local = dt.toLocal();
+    return '${shortWeekday(local)}, ${dayMonthYear(local)}';
+  }
+
+  /// Formats a [DateTime] in local time as 24-hour `HH:MM` (e.g. `17:15`).
+  static String time24(DateTime dt) {
+    final local = dt.toLocal();
+    return '${twoDigitCount(local.hour)}:${twoDigitCount(local.minute)}';
+  }
+
+  /// Formats a monetary amount concisely for chart bar labels:
+  /// - `<= 0` -> `'0'`
+  /// - `< 1,000` -> rounded integer (`'450'`)
+  /// - `1,000..999,949` -> thousands with trimmed `.0` (`'10k'`, `'34.2k'`, `'48.8k'`)
+  /// - `>= 1,000,000` -> millions with trimmed `.0` (`'1M'`, `'1.2M'`)
+  static String compactCurrency(double amount) {
+    if (!amount.isFinite || amount <= 0) {
+      return '0';
+    }
+
+    if (amount < 1000) {
+      final rounded = amount.round();
+      if (rounded < 1000) {
+        return '$rounded';
+      }
+      return '1k';
+    }
+
+    if (amount < 1000000) {
+      final thousands = amount / 1000.0;
+      if ((thousands * 10).round() >= 10000) {
+        return '1M';
+      }
+      return _formatCompactUnit(thousands, 'k');
+    }
+
+    return _formatCompactUnit(amount / 1000000.0, 'M');
+  }
+
+  static String _formatCompactUnit(double value, String suffix) {
+    final fixed = value.toStringAsFixed(1);
+    final trimmed =
+        fixed.endsWith('.0') ? fixed.substring(0, fixed.length - 2) : fixed;
+    return '$trimmed$suffix';
+  }
+
   /// Formats a [DateTime] in local time as `DD Mon YYYY, HH:MM`.
   static String shortDateTime(DateTime dt) {
     final local = dt.toLocal();
