@@ -94,8 +94,40 @@ enum WatchlistRowSurface {
   const WatchlistRowSurface(this.backgroundColor);
 }
 
+/// Live 7-day sales and unsettled credit analytics snapshot for the Dashboard.
+class DashboardSalesAnalytics {
+  final double todaySalesTotal;
+  final int todayBillCount;
+  final double sevenDayTotal;
+  final List<DailySalesBarData> dailySalesBars;
+  final bool hasAnySalesInWindow;
+  final double outstandingCreditTotal;
+  final int unsettledCreditBillCount;
+  final int unpaidCreditBillCount;
+  final int partialCreditBillCount;
+  final int unsettledCustomerCount;
+  final bool isSalesTruncated;
+  final bool isCreditTruncated;
+
+  const DashboardSalesAnalytics({
+    required this.todaySalesTotal,
+    required this.todayBillCount,
+    required this.sevenDayTotal,
+    required this.dailySalesBars,
+    required this.hasAnySalesInWindow,
+    required this.outstandingCreditTotal,
+    required this.unsettledCreditBillCount,
+    this.unpaidCreditBillCount = 0,
+    this.partialCreditBillCount = 0,
+    required this.unsettledCustomerCount,
+    this.isSalesTruncated = false,
+    this.isCreditTruncated = false,
+  });
+}
+
 /// Data model for an Inventory Watchlist table row (`10:107`).
 class InventoryWatchlistItemData {
+  final int? medicineId;
   final String medicineName;
   final String category;
   final String earliestBatchFefo;
@@ -106,6 +138,7 @@ class InventoryWatchlistItemData {
   final WatchlistRowSurface rowSurface;
 
   const InventoryWatchlistItemData({
+    this.medicineId,
     required this.medicineName,
     required this.category,
     required this.earliestBatchFefo,

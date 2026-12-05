@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -6,6 +7,7 @@ import '../../config/app_assets.dart';
 import '../../config/app_theme.dart';
 import '../../models/alert_model.dart';
 import '../../models/dashboard_models.dart';
+import '../../models/sale_model.dart';
 import '../../providers/alert_provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/dashboard_provider.dart';
@@ -17,6 +19,7 @@ import '../../widgets/daily_sales_bar.dart';
 import '../../widgets/data_table_row.dart';
 import '../../widgets/kpi_summary_card.dart';
 import '../../widgets/mm_button.dart';
+import '../../widgets/mm_feedback_states.dart';
 import '../../widgets/pos_search_bar.dart';
 import '../../widgets/sidebar_nav_item.dart';
 import '../administration/staff_security_screen.dart';
@@ -46,49 +49,113 @@ class AdminDashboardScreen extends StatefulWidget {
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   late final TextEditingController _searchController;
+  DashboardProvider? _dashboardProvider;
   bool _pendingOpenAddMedicine = false;
-  bool _alertPreviewQueued = false;
+  bool _dashboardSyncQueued = false;
 
   @override
   void initState() {
     super.initState();
     _searchController = TextEditingController();
-    _scheduleDashboardAlertLoad();
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _scheduleDashboardAlertLoad();
+    final dashboardProvider = context.read<DashboardProvider>();
+    if (_dashboardProvider != null && _dashboardProvider != dashboardProvider) {
+      _dashboardProvider!.stopAutoRefresh();
+    }
+    _dashboardProvider = dashboardProvider;
+    _syncDashboardLifecycle(
+      isAuthenticated: context.read<AuthProvider?>()?.isAuthenticated == true,
+      isLiveMode: dashboardProvider.isLiveMode,
+      selectedNavId: dashboardProvider.selectedNavId,
+    );
   }
 
-  void _scheduleDashboardAlertLoad() {
-    if (_alertPreviewQueued) return;
-    final authProvider = context.read<AuthProvider?>();
-    final alertProvider = context.read<AlertProvider?>();
-    if (authProvider?.isAuthenticated != true ||
-        alertProvider == null ||
-        alertProvider.hasLoadedDashboardPreview ||
-        alertProvider.isDashboardLoading) {
+  void _syncDashboardLifecycle({
+    required bool isAuthenticated,
+    required bool isLiveMode,
+    required String selectedNavId,
+  }) {
+    final onDashboard = selectedNavId == 'dashboard';
+    if (!isAuthenticated || !isLiveMode || !onDashboard) {
+      _dashboardProvider?.stopAutoRefresh();
+    }
+
+    if (!isAuthenticated || !onDashboard || _dashboardSyncQueued) {
       return;
     }
-    _alertPreviewQueued = true;
+
+    _dashboardSyncQueued = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _alertPreviewQueued = false;
+      _dashboardSyncQueued = false;
       if (!mounted) return;
       final auth = context.read<AuthProvider?>();
+      final dashboard = context.read<DashboardProvider>();
       final alerts = context.read<AlertProvider?>();
-      if (auth?.isAuthenticated == true &&
-          alerts != null &&
+
+      if (auth?.isAuthenticated != true ||
+          dashboard.selectedNavId != 'dashboard') {
+        dashboard.stopAutoRefresh();
+        return;
+      }
+
+      if (dashboard.isLiveMode) {
+        unawaited(dashboard.ensureLoaded());
+        dashboard.startAutoRefresh(onTick: _handleAutoRefreshTick);
+      }
+
+      if (alerts != null &&
           !alerts.hasLoadedDashboardPreview &&
-          !alerts.isDashboardLoading) {
-        alerts.ensureDashboardLoaded();
+          !alerts.isDashboardLoading &&
+          alerts.dashboardError == null) {
+        unawaited(alerts.ensureDashboardLoaded());
       }
     });
   }
 
+  void _handleAutoRefreshTick() {
+    if (!mounted) return;
+    final auth = context.read<AuthProvider?>();
+    final dashboard = context.read<DashboardProvider>();
+    if (auth?.isAuthenticated != true ||
+        !dashboard.isLiveMode ||
+        dashboard.selectedNavId != 'dashboard') {
+      dashboard.stopAutoRefresh();
+      return;
+    }
+    unawaited(dashboard.refresh(silent: true));
+    final alerts = context.read<AlertProvider?>();
+    if (alerts != null) {
+      unawaited(alerts.refreshDashboardPreview());
+    }
+  }
+
+  Future<void> _handleManualRefresh() async {
+    final dashboard = context.read<DashboardProvider>();
+    final alerts = context.read<AlertProvider?>();
+    final futures = <Future<void>>[];
+    if (dashboard.isLiveMode) {
+      futures.add(dashboard.refresh());
+    }
+    if (alerts != null) {
+      futures.add(alerts.refreshDashboardPreview());
+    }
+    if (futures.isNotEmpty) {
+      await Future.wait(futures);
+    }
+  }
+
+  void _handleClearSearch() {
+    _searchController.clear();
+    context.read<DashboardProvider>().updateSearchQuery('');
+  }
+
   @override
   void dispose() {
+    _dashboardProvider?.stopAutoRefresh();
     _searchController.dispose();
     super.dispose();
   }
@@ -111,6 +178,17 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       );
   }
 
+  void _selectNavItem(String navId) {
+    final dashboard = context.read<DashboardProvider>();
+    final previousNavId = dashboard.selectedNavId;
+    if (navId != 'dashboard') {
+      dashboard.stopAutoRefresh();
+    } else if (previousNavId == 'alerts' || previousNavId == 'medicines') {
+      dashboard.markDirty();
+    }
+    dashboard.selectNavItem(navId);
+  }
+
   void _handleNavTap(SidebarNavItemData item, {required bool closeDrawer}) {
     if (closeDrawer) {
       Navigator.of(context).maybePop();
@@ -119,7 +197,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         item.id == 'checkout' ||
         item.id == 'medicines' ||
         item.id == 'alerts') {
-      context.read<DashboardProvider>().selectNavItem(item.id);
+      _selectNavItem(item.id);
       return;
     }
     _showWorkflowFeedback(context, '${item.label} module is coming soon.');
@@ -127,28 +205,71 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   void _openPosCheckout({PosWorkspaceTab tab = PosWorkspaceTab.checkout}) {
     context.read<PosProvider?>()?.setActiveTab(tab);
-    context.read<DashboardProvider>().selectNavItem('checkout');
+    _selectNavItem('checkout');
+  }
+
+  void _openPosHistoryWithFilters({
+    SalePaymentType? paymentType,
+    SalePaymentStatus? paymentStatus,
+    DateTime? dateFrom,
+    DateTime? dateTo,
+  }) {
+    final posProvider = context.read<PosProvider?>();
+    if (posProvider != null) {
+      unawaited(
+        posProvider.openHistoryWithFilters(
+          paymentType: paymentType,
+          paymentStatus: paymentStatus,
+          dateFrom: dateFrom,
+          dateTo: dateTo,
+        ),
+      );
+    }
+    _selectNavItem('checkout');
   }
 
   void _openAlertsWithFilter(AlertType type) {
-    context.read<AlertProvider?>()?.applyQuickFilter(type: type);
-    context.read<DashboardProvider>().selectNavItem('alerts');
+    final alertProvider = context.read<AlertProvider?>();
+    if (alertProvider != null) {
+      unawaited(alertProvider.applyQuickFilter(type: type));
+    }
+    _selectNavItem('alerts');
   }
 
   void _openAdministration({required bool closeDrawer}) {
     if (closeDrawer) {
       Navigator.of(context).maybePop();
     }
-    context.read<DashboardProvider>().selectNavItem('administration');
+    _selectNavItem('administration');
   }
 
   @override
   Widget build(BuildContext context) {
+    final dashboardProvider =
+        context.select<DashboardProvider, DashboardProvider>(
+      (provider) => provider,
+    );
+    if (_dashboardProvider != null && _dashboardProvider != dashboardProvider) {
+      _dashboardProvider!.stopAutoRefresh();
+    }
+    _dashboardProvider = dashboardProvider;
+
     final selectedNavId = context.select<DashboardProvider, String>(
       (provider) => provider.selectedNavId,
     );
-    final authUser = context.watch<AuthProvider?>()?.user;
+    final isLiveMode = context.select<DashboardProvider, bool>(
+      (provider) => provider.isLiveMode,
+    );
+    final authProvider = context.watch<AuthProvider?>();
+    final isAuthenticated = authProvider?.isAuthenticated == true;
+    final authUser = authProvider?.user;
     final showAddMedicine = authUser?.isPharmacist != true;
+
+    _syncDashboardLifecycle(
+      isAuthenticated: isAuthenticated,
+      isLiveMode: isLiveMode,
+      selectedNavId: selectedNavId,
+    );
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -185,28 +306,43 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         } else {
           mainArea = _DashboardMainArea(
             searchController: _searchController,
+            isAuthenticated: isAuthenticated,
             showMenuButton: !showPermanentSidebar,
             showAddMedicine: showAddMedicine,
             onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+            onRefresh: () => unawaited(_handleManualRefresh()),
+            onRetryDashboard: () => unawaited(
+              context.read<DashboardProvider>().refresh(),
+            ),
+            onClearSearch: _handleClearSearch,
             onNewSale: () => _openPosCheckout(tab: PosWorkspaceTab.checkout),
-            onViewAllAlerts: () =>
-                context.read<DashboardProvider>().selectNavItem('alerts'),
+            onViewAllAlerts: () => _selectNavItem('alerts'),
             onKpiTap: (metric) {
               if (metric == KpiMetricType.todaySales) {
-                _openPosCheckout(tab: PosWorkspaceTab.history);
+                final now =
+                    context.read<DashboardProvider>().currentDate.toLocal();
+                final today = DateTime(now.year, now.month, now.day);
+                _openPosHistoryWithFilters(dateFrom: today, dateTo: today);
               } else if (metric == KpiMetricType.lowStock) {
                 _openAlertsWithFilter(AlertType.lowStock);
               } else if (metric == KpiMetricType.expiring7M) {
                 _openAlertsWithFilter(AlertType.expiryWarning);
+              } else if (metric == KpiMetricType.creditDue) {
+                _openPosHistoryWithFilters(
+                  paymentStatus: context
+                      .read<DashboardProvider>()
+                      .preferredCreditDrilldownStatus,
+                );
               }
             },
+            onWatchlistRowTap: (_) => _selectNavItem('medicines'),
             onReceiveBatch: () => _showWorkflowFeedback(
               context,
               'Receive Batches module is coming soon.',
             ),
             onAddMedicine: () {
               setState(() => _pendingOpenAddMedicine = true);
-              context.read<DashboardProvider>().selectNavItem('medicines');
+              _selectNavItem('medicines');
             },
           );
         }
@@ -345,10 +481,12 @@ class _DashboardSidebar extends StatelessWidget {
                       iconAsset: dashboardProvider.navItems[i].iconAsset,
                       badgeCount: (dashboardProvider.navItems[i].id ==
                                   'alerts' &&
-                              alertProvider != null &&
-                              alertProvider.hasLoadedDashboardPreview &&
-                              alertProvider.summary != null)
-                          ? (alertProvider.summary!.totalActive > 0
+                              ((alertProvider != null &&
+                                      alertProvider.hasLoadedDashboardPreview &&
+                                      alertProvider.summary != null) ||
+                                  dashboardProvider.isLiveMode))
+                          ? (alertProvider?.summary != null &&
+                                  alertProvider!.summary!.totalActive > 0
                               ? alertProvider.summary!.totalActive
                               : null)
                           : dashboardProvider.navItems[i].badgeCount,
@@ -498,26 +636,36 @@ class _DashboardSidebar extends StatelessWidget {
   }
 }
 
-/// Main content area (`46:430`): Top Header and scrollable Dashboard Body.
+/// Main content area (`46:430` / Live `107:73` & `107:414`): Top Header and scrollable Dashboard Body.
 class _DashboardMainArea extends StatelessWidget {
   final TextEditingController searchController;
+  final bool isAuthenticated;
   final bool showMenuButton;
   final bool showAddMedicine;
   final VoidCallback onOpenDrawer;
+  final VoidCallback onRefresh;
+  final VoidCallback onRetryDashboard;
+  final VoidCallback onClearSearch;
   final VoidCallback onNewSale;
   final VoidCallback onViewAllAlerts;
   final ValueChanged<KpiMetricType>? onKpiTap;
+  final ValueChanged<InventoryWatchlistItemData> onWatchlistRowTap;
   final VoidCallback onReceiveBatch;
   final VoidCallback onAddMedicine;
 
   const _DashboardMainArea({
     required this.searchController,
+    required this.isAuthenticated,
     required this.showMenuButton,
     this.showAddMedicine = true,
     required this.onOpenDrawer,
+    required this.onRefresh,
+    required this.onRetryDashboard,
+    required this.onClearSearch,
     required this.onNewSale,
     required this.onViewAllAlerts,
     this.onKpiTap,
+    required this.onWatchlistRowTap,
     required this.onReceiveBatch,
     required this.onAddMedicine,
   });
@@ -526,6 +674,7 @@ class _DashboardMainArea extends StatelessWidget {
   Widget build(BuildContext context) {
     final dashboardProvider = context.watch<DashboardProvider>();
     final alertProvider = context.watch<AlertProvider?>();
+    final isLiveMode = dashboardProvider.isLiveMode;
     final hasLiveAlerts = alertProvider != null &&
         alertProvider.hasLoadedDashboardPreview &&
         alertProvider.summary != null;
@@ -534,7 +683,29 @@ class _DashboardMainArea extends StatelessWidget {
     final String recentAlertsActionLabel;
     final List<AlertItemData> recentAlerts;
 
-    if (hasLiveAlerts) {
+    if (isLiveMode) {
+      effectiveKpiCards = dashboardProvider.buildLiveKpiCards(
+        alertSummary: alertProvider?.summary,
+      );
+      if (hasLiveAlerts) {
+        final s = alertProvider.summary!;
+        recentAlertsActionLabel = 'View all (${s.totalActive})';
+        recentAlerts = alertProvider.dashboardPreviewAlerts
+            .map((a) => a.toDashboardAlertItem())
+            .toList(growable: false);
+      } else if (alertProvider == null &&
+          dashboardProvider.activeAlertSnapshot.isNotEmpty) {
+        recentAlertsActionLabel =
+            'View all (${dashboardProvider.activeAlertSnapshot.length})';
+        recentAlerts = dashboardProvider.activeAlertSnapshot
+            .take(AlertProvider.dashboardPreviewLimit)
+            .map((a) => a.toDashboardAlertItem())
+            .toList(growable: false);
+      } else {
+        recentAlertsActionLabel = 'View all';
+        recentAlerts = const [];
+      }
+    } else if (hasLiveAlerts) {
       final s = alertProvider.summary!;
       effectiveKpiCards = dashboardProvider.kpiCards.map((card) {
         if (card.metric == KpiMetricType.lowStock) {
@@ -569,6 +740,46 @@ class _DashboardMainArea extends StatelessWidget {
       recentAlerts = dashboardProvider.recentAlerts;
     }
 
+    final watchlistItems = isLiveMode
+        ? dashboardProvider.buildLiveWatchlistItems(
+            activeAlerts: dashboardProvider.hasLoadedAlertSnapshot
+                ? null
+                : alertProvider?.activeAlertsSnapshot,
+          )
+        : dashboardProvider.filteredWatchlistItems;
+
+    final isRefreshDisabled =
+        dashboardProvider.isBusy || (alertProvider?.isDashboardLoading ?? false);
+    final showRefreshProgressBar = isLiveMode &&
+        (dashboardProvider.isRefreshing ||
+            (alertProvider?.isDashboardLoading == true &&
+                alertProvider?.hasLoadedDashboardPreview == true));
+    final showFreshnessPill = isLiveMode &&
+        (dashboardProvider.lastUpdatedAt != null ||
+            dashboardProvider.isRefreshing);
+    final freshnessLabel = dashboardProvider.isRefreshing
+        ? 'Refreshing...'
+        : 'Updated ${dashboardProvider.formattedLastUpdatedAt ?? ''}';
+
+    final showInitialLoading = isLiveMode &&
+        (dashboardProvider.isInitialLoading ||
+            (isAuthenticated &&
+                !dashboardProvider.hasLoadedSales &&
+                !dashboardProvider.hasLoadedWatchlist &&
+                dashboardProvider.salesError == null &&
+                dashboardProvider.watchlistError == null));
+
+    final isAlertsInitialLoading = isLiveMode &&
+        alertProvider != null &&
+        alertProvider.isDashboardLoading &&
+        !alertProvider.hasLoadedDashboardPreview;
+    final alertsError = isLiveMode ? alertProvider?.dashboardError : null;
+    final hasLoadedAlerts = alertProvider?.hasLoadedDashboardPreview ?? false;
+
+    final salesTotalLabel = isLiveMode && !dashboardProvider.hasLoadedSales
+        ? '—'
+        : dashboardProvider.formattedSevenDayTotal;
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final areaWidth = constraints.maxWidth;
@@ -578,97 +789,188 @@ class _DashboardMainArea extends StatelessWidget {
             math.max(0.0, areaWidth - (horizontalPadding * 2));
         final singleRowHeader =
             areaWidth >= _DashboardBreakpoints.headerSingleRow;
+        final showWatchlistScrollHint =
+            areaWidth < _DashboardBreakpoints.tableMinWidth;
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Top Header (`46:431`)
-            Container(
-              width: double.infinity,
-              padding: EdgeInsets.symmetric(
-                horizontal: horizontalPadding,
-                vertical: MmSpacing.lg,
-              ),
-              decoration: const BoxDecoration(
-                color: MmColors.bgSurface,
-                border: Border(
-                  bottom: BorderSide(
-                    color: MmColors.borderDefault,
-                    width: MmElevation.strokeThin,
+            // Top Header (`46:431` / Live `107:73` & `107:414`)
+            Stack(
+              children: [
+                Container(
+                  width: double.infinity,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: horizontalPadding,
+                    vertical: MmSpacing.lg,
                   ),
+                  decoration: const BoxDecoration(
+                    color: MmColors.bgSurface,
+                    border: Border(
+                      bottom: BorderSide(
+                        color: MmColors.borderDefault,
+                        width: MmElevation.strokeThin,
+                      ),
+                    ),
+                  ),
+                  child: singleRowHeader
+                      ? _buildSingleRowHeader(
+                          dashboardProvider: dashboardProvider,
+                          showFreshnessPill: showFreshnessPill,
+                          freshnessLabel: freshnessLabel,
+                          isRefreshDisabled: isRefreshDisabled,
+                        )
+                      : _buildStackedHeader(
+                          dashboardProvider: dashboardProvider,
+                          areaWidth: areaWidth,
+                          showFreshnessPill: showFreshnessPill,
+                          freshnessLabel: freshnessLabel,
+                          isRefreshDisabled: isRefreshDisabled,
+                        ),
                 ),
-              ),
-              child: singleRowHeader
-                  ? _buildSingleRowHeader(dashboardProvider)
-                  : _buildStackedHeader(dashboardProvider, areaWidth),
+                if (showRefreshProgressBar)
+                  const Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: LinearProgressIndicator(
+                      key: Key('dashboard_refresh_progress'),
+                      minHeight: 2,
+                      backgroundColor: MmColors.bgBrandSubtle,
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                        MmColors.bgBrand,
+                      ),
+                    ),
+                  ),
+              ],
             ),
 
             // Dashboard Body (`46:447`)
             Expanded(
-              child: SingleChildScrollView(
-                padding: EdgeInsets.symmetric(
-                  horizontal: horizontalPadding,
-                  vertical: isCompact ? MmSpacing.lg : MmSpacing.xxl,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // KPI Grid (`46:448`)
-                    _KpiSummaryGrid(
-                      cards: effectiveKpiCards,
-                      availableWidth: bodyContentWidth,
-                      onKpiTap: onKpiTap,
-                    ),
-                    const SizedBox(height: MmSpacing.xl),
-
-                    // Analytics & Alerts Section (`46:486`)
-                    if (bodyContentWidth >=
-                        _DashboardBreakpoints.analyticsSplit)
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+              child: showInitialLoading
+                  ? const MmLoadingView(
+                      key: Key('dashboard_initial_loading'),
+                      message: 'Loading dashboard metrics...',
+                    )
+                  : SingleChildScrollView(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: horizontalPadding,
+                        vertical: isCompact ? MmSpacing.lg : MmSpacing.xxl,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Expanded(
-                            child: _Last7DaysSalesCard(
-                              totalLabel: AdminDashboardDefaults.last7DaysTotal,
-                              bars: dashboardProvider.dailySalesBars,
-                              minHeight: 332,
-                            ),
+                          // KPI Grid (`46:448`)
+                          _KpiSummaryGrid(
+                            cards: effectiveKpiCards,
+                            availableWidth: bodyContentWidth,
+                            onKpiTap: onKpiTap,
                           ),
-                          const SizedBox(width: MmSpacing.lg),
-                          SizedBox(
-                            width: 400,
-                            child: _RecentAlertsCard(
+                          const SizedBox(height: MmSpacing.xl),
+
+                          // Analytics & Alerts Section (`46:486`)
+                          if (bodyContentWidth >=
+                              _DashboardBreakpoints.analyticsSplit)
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: _Last7DaysSalesCard(
+                                    totalLabel: salesTotalLabel,
+                                    bars: dashboardProvider.dailySalesBars,
+                                    minHeight: 332,
+                                    isLiveMode: isLiveMode,
+                                    isLoading: isLiveMode &&
+                                        !dashboardProvider.hasLoadedSales &&
+                                        dashboardProvider.isBusy,
+                                    hasLoadedSales:
+                                        dashboardProvider.hasLoadedSales,
+                                    hasAnySalesInWindow: dashboardProvider
+                                            .salesAnalytics
+                                            ?.hasAnySalesInWindow ??
+                                        false,
+                                    errorMessage: dashboardProvider.salesError,
+                                    onRetry: onRetryDashboard,
+                                    onNewSale: onNewSale,
+                                  ),
+                                ),
+                                const SizedBox(width: MmSpacing.lg),
+                                SizedBox(
+                                  width: 400,
+                                  child: _RecentAlertsCard(
+                                    actionLabel: recentAlertsActionLabel,
+                                    alerts: recentAlerts,
+                                    onViewAll: onViewAllAlerts,
+                                    isLoading: isAlertsInitialLoading,
+                                    hasLoadedAlerts: hasLoadedAlerts,
+                                    errorMessage: alertsError,
+                                    onRetry: alertProvider != null
+                                        ? () => unawaited(
+                                              alertProvider
+                                                  .refreshDashboardPreview(),
+                                            )
+                                        : null,
+                                  ),
+                                ),
+                              ],
+                            )
+                          else ...[
+                            _Last7DaysSalesCard(
+                              totalLabel: salesTotalLabel,
+                              bars: dashboardProvider.dailySalesBars,
+                              isLiveMode: isLiveMode,
+                              isLoading: isLiveMode &&
+                                  !dashboardProvider.hasLoadedSales &&
+                                  dashboardProvider.isBusy,
+                              hasLoadedSales: dashboardProvider.hasLoadedSales,
+                              hasAnySalesInWindow: dashboardProvider
+                                      .salesAnalytics?.hasAnySalesInWindow ??
+                                  false,
+                              errorMessage: dashboardProvider.salesError,
+                              onRetry: onRetryDashboard,
+                              onNewSale: onNewSale,
+                            ),
+                            const SizedBox(height: MmSpacing.xl),
+                            _RecentAlertsCard(
                               actionLabel: recentAlertsActionLabel,
                               alerts: recentAlerts,
                               onViewAll: onViewAllAlerts,
+                              isLoading: isAlertsInitialLoading,
+                              hasLoadedAlerts: hasLoadedAlerts,
+                              errorMessage: alertsError,
+                              onRetry: alertProvider != null
+                                  ? () => unawaited(
+                                        alertProvider.refreshDashboardPreview(),
+                                      )
+                                  : null,
                             ),
+                          ],
+                          const SizedBox(height: MmSpacing.xl),
+
+                          // Inventory Watchlist Card (`46:580`)
+                          _InventoryWatchlistCard(
+                            items: watchlistItems,
+                            isLiveMode: isLiveMode,
+                            isLoading: isLiveMode &&
+                                !dashboardProvider.hasLoadedWatchlist &&
+                                dashboardProvider.isBusy,
+                            hasLoadedWatchlist:
+                                dashboardProvider.hasLoadedWatchlist,
+                            hasLiveSourceMedicines: dashboardProvider
+                                .hasLiveWatchlistSourceMedicines,
+                            errorMessage: dashboardProvider.watchlistError,
+                            searchQuery: dashboardProvider.searchQuery,
+                            showAddMedicine: showAddMedicine,
+                            showHorizontalScrollHint: showWatchlistScrollHint,
+                            onRetry: onRetryDashboard,
+                            onClearSearch: onClearSearch,
+                            onRowTap: onWatchlistRowTap,
+                            onReceiveBatch: onReceiveBatch,
+                            onAddMedicine: onAddMedicine,
                           ),
                         ],
-                      )
-                    else ...[
-                      _Last7DaysSalesCard(
-                        totalLabel: AdminDashboardDefaults.last7DaysTotal,
-                        bars: dashboardProvider.dailySalesBars,
                       ),
-                      const SizedBox(height: MmSpacing.xl),
-                      _RecentAlertsCard(
-                        actionLabel: recentAlertsActionLabel,
-                        alerts: recentAlerts,
-                        onViewAll: onViewAllAlerts,
-                      ),
-                    ],
-                    const SizedBox(height: MmSpacing.xl),
-
-                    // Inventory Watchlist Card (`46:580`)
-                    _InventoryWatchlistCard(
-                      items: dashboardProvider.filteredWatchlistItems,
-                      showAddMedicine: showAddMedicine,
-                      onReceiveBatch: onReceiveBatch,
-                      onAddMedicine: onAddMedicine,
                     ),
-                  ],
-                ),
-              ),
             ),
           ],
         );
@@ -697,11 +999,89 @@ class _DashboardMainArea extends StatelessWidget {
     );
   }
 
-  Widget _buildSingleRowHeader(DashboardProvider dashboardProvider) {
+  Widget _buildRefreshIconButton({required bool isDisabled}) {
+    return IconButton(
+      key: const Key('dashboard_refresh_button'),
+      tooltip: 'Refresh dashboard',
+      onPressed: isDisabled ? null : onRefresh,
+      icon: Opacity(
+        opacity: isDisabled ? 0.45 : 1.0,
+        child: const Icon(
+          Icons.refresh_rounded,
+          size: 20,
+          color: MmColors.iconPrimary,
+        ),
+      ),
+      style: IconButton.styleFrom(
+        minimumSize: const Size(36, 36),
+        fixedSize: const Size(36, 36),
+        padding: EdgeInsets.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        backgroundColor: MmColors.bgSurface,
+        disabledBackgroundColor: MmColors.bgSubtle,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(MmRadius.md),
+          side: const BorderSide(
+            color: MmColors.borderDefault,
+            width: MmElevation.strokeThin,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFreshnessPill(String label) {
+    return Container(
+      key: const Key('dashboard_freshness_pill'),
+      padding: const EdgeInsets.symmetric(
+        horizontal: MmSpacing.sm,
+        vertical: MmSpacing.xxs,
+      ),
+      decoration: BoxDecoration(
+        color: MmColors.bgSubtle,
+        borderRadius: BorderRadius.circular(MmRadius.full),
+        border: Border.all(
+          color: MmColors.borderDefault,
+          width: MmElevation.strokeThin,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: const BoxDecoration(
+              color: MmColors.bgBrand,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: MmSpacing.xs),
+          Flexible(
+            child: Text(
+              label,
+              style: MmTypography.labelSmall.copyWith(
+                color: MmColors.textSecondary,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSingleRowHeader({
+    required DashboardProvider dashboardProvider,
+    required bool showFreshnessPill,
+    required String freshnessLabel,
+    required bool isRefreshDisabled,
+  }) {
     return Row(
       children: [
         if (showMenuButton) _buildMenuIconButton(),
-        // Title Group (`46:432`)
+        // Title Group (`46:432` / Live `107:73`)
         Expanded(
           child: Row(
             children: [
@@ -715,18 +1095,25 @@ class _DashboardMainArea extends StatelessWidget {
               const SizedBox(width: MmSpacing.md),
               Flexible(
                 child: Text(
-                  AdminDashboardDefaults.headerDate,
+                  dashboardProvider.formattedCurrentDate,
+                  key: const Key('dashboard_header_date'),
                   style: MmTypography.bodySmall.copyWith(
                     color: MmColors.textMuted,
                   ),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (showFreshnessPill) ...[
+                const SizedBox(width: MmSpacing.md),
+                Flexible(
+                  child: _buildFreshnessPill(freshnessLabel),
+                ),
+              ],
             ],
           ),
         ),
         const SizedBox(width: MmSpacing.lg),
-        // Header Controls (`46:435`)
+        // Header Controls (`46:435` / Live `107:73`)
         Flexible(
           child: Row(
             mainAxisAlignment: MainAxisAlignment.end,
@@ -735,6 +1122,7 @@ class _DashboardMainArea extends StatelessWidget {
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 320),
                   child: PosSearchBar(
+                    key: const Key('dashboard_search_bar'),
                     width: null,
                     placeholder: AdminDashboardDefaults.searchPlaceholder,
                     controller: searchController,
@@ -742,6 +1130,8 @@ class _DashboardMainArea extends StatelessWidget {
                   ),
                 ),
               ),
+              const SizedBox(width: MmSpacing.md),
+              _buildRefreshIconButton(isDisabled: isRefreshDisabled),
               const SizedBox(width: MmSpacing.md),
               MmButton(
                 label: 'New Sale',
@@ -757,11 +1147,16 @@ class _DashboardMainArea extends StatelessWidget {
     );
   }
 
-  Widget _buildStackedHeader(
-    DashboardProvider dashboardProvider,
-    double areaWidth,
-  ) {
-    final showDateInline = areaWidth >= 480;
+  Widget _buildStackedHeader({
+    required DashboardProvider dashboardProvider,
+    required double areaWidth,
+    required bool showFreshnessPill,
+    required String freshnessLabel,
+    required bool isRefreshDisabled,
+  }) {
+    final isMobileNarrow = areaWidth < 480;
+    final showInlineDateAndPill =
+        areaWidth >= 640 || (!showFreshnessPill && areaWidth >= 480);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -771,7 +1166,7 @@ class _DashboardMainArea extends StatelessWidget {
           children: [
             if (showMenuButton) _buildMenuIconButton(),
             Expanded(
-              child: showDateInline
+              child: showInlineDateAndPill
                   ? Row(
                       children: [
                         Flexible(
@@ -784,35 +1179,33 @@ class _DashboardMainArea extends StatelessWidget {
                         const SizedBox(width: MmSpacing.md),
                         Flexible(
                           child: Text(
-                            AdminDashboardDefaults.headerDate,
+                            dashboardProvider.formattedCurrentDate,
+                            key: const Key('dashboard_header_date'),
                             style: MmTypography.bodySmall.copyWith(
                               color: MmColors.textMuted,
                             ),
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
+                        if (showFreshnessPill) ...[
+                          const SizedBox(width: MmSpacing.md),
+                          Flexible(
+                            child: _buildFreshnessPill(freshnessLabel),
+                          ),
+                        ],
                       ],
                     )
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          AdminDashboardDefaults.headerTitle,
-                          style: MmTypography.headingH3,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        Text(
-                          AdminDashboardDefaults.headerDate,
-                          style: MmTypography.bodySmall.copyWith(
-                            color: MmColors.textMuted,
-                          ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
+                  : Text(
+                      AdminDashboardDefaults.headerTitle,
+                      style: isMobileNarrow
+                          ? MmTypography.headingH3
+                          : MmTypography.headingH2,
+                      overflow: TextOverflow.ellipsis,
                     ),
             ),
-            const SizedBox(width: MmSpacing.md),
+            const SizedBox(width: MmSpacing.sm),
+            _buildRefreshIconButton(isDisabled: isRefreshDisabled),
+            const SizedBox(width: MmSpacing.sm),
             MmButton(
               label: 'New Sale',
               leadingIconAsset: AppAssets.iconPlusMd,
@@ -822,8 +1215,33 @@ class _DashboardMainArea extends StatelessWidget {
             ),
           ],
         ),
+        if (!showInlineDateAndPill) ...[
+          const SizedBox(height: MmSpacing.sm),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Flexible(
+                child: Text(
+                  dashboardProvider.formattedCurrentDate,
+                  key: const Key('dashboard_header_date'),
+                  style: MmTypography.bodySmall.copyWith(
+                    color: MmColors.textMuted,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (showFreshnessPill) ...[
+                const SizedBox(width: MmSpacing.sm),
+                Flexible(
+                  child: _buildFreshnessPill(freshnessLabel),
+                ),
+              ],
+            ],
+          ),
+        ],
         const SizedBox(height: MmSpacing.md),
         PosSearchBar(
+          key: const Key('dashboard_search_bar'),
           width: null,
           placeholder: AdminDashboardDefaults.searchPlaceholder,
           controller: searchController,
@@ -848,11 +1266,18 @@ class _KpiSummaryGrid extends StatelessWidget {
 
   VoidCallback? _tapCallbackFor(KpiCardData card) {
     if (onKpiTap == null) return null;
-    if (card.metric == KpiMetricType.lowStock ||
-        card.metric == KpiMetricType.expiring7M) {
-      return () => onKpiTap!(card.metric);
-    }
-    return null;
+    return () => onKpiTap!(card.metric);
+  }
+
+  Widget _buildCard(KpiCardData card) {
+    return KpiSummaryCard(
+      key: Key('dashboard_kpi_${card.metric.name}'),
+      metric: card.metric,
+      title: card.title,
+      value: card.value,
+      subtitle: card.subtitle,
+      onTap: _tapCallbackFor(card),
+    );
   }
 
   @override
@@ -863,12 +1288,7 @@ class _KpiSummaryGrid extends StatelessWidget {
         children: [
           for (var i = 0; i < cards.length; i++) ...[
             if (i > 0) const SizedBox(width: MmSpacing.lg),
-            Expanded(
-              child: KpiSummaryCard.fromData(
-                cards[i],
-                onTap: _tapCallbackFor(cards[i]),
-              ),
-            ),
+            Expanded(child: _buildCard(cards[i])),
           ],
         ],
       );
@@ -882,19 +1302,11 @@ class _KpiSummaryGrid extends StatelessWidget {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: KpiSummaryCard.fromData(
-                  cards[i],
-                  onTap: _tapCallbackFor(cards[i]),
-                ),
-              ),
+              Expanded(child: _buildCard(cards[i])),
               const SizedBox(width: MmSpacing.lg),
               Expanded(
                 child: i + 1 < cards.length
-                    ? KpiSummaryCard.fromData(
-                        cards[i + 1],
-                        onTap: _tapCallbackFor(cards[i + 1]),
-                      )
+                    ? _buildCard(cards[i + 1])
                     : const SizedBox.shrink(),
               ),
             ],
@@ -914,30 +1326,118 @@ class _KpiSummaryGrid extends StatelessWidget {
       children: [
         for (var i = 0; i < cards.length; i++) ...[
           if (i > 0) const SizedBox(height: MmSpacing.md),
-          KpiSummaryCard.fromData(
-            cards[i],
-            onTap: _tapCallbackFor(cards[i]),
-          ),
+          _buildCard(cards[i]),
         ],
       ],
     );
   }
 }
 
-/// Last 7 Days Sales chart card (`46:487`).
+/// Subtle inline stale-data warning banner used when a background refresh fails
+/// while preserving the last successfully loaded section data.
+class _SectionInlineErrorBanner extends StatelessWidget {
+  final String message;
+  final VoidCallback? onRetry;
+
+  const _SectionInlineErrorBanner({
+    super.key,
+    required this.message,
+    this.onRetry,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: MmSpacing.md,
+        vertical: MmSpacing.sm,
+      ),
+      decoration: BoxDecoration(
+        color: MmColors.bgDangerSubtle,
+        borderRadius: BorderRadius.circular(MmRadius.md),
+        border: Border.all(
+          color: MmColors.borderDanger,
+          width: MmElevation.strokeThin,
+        ),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.error_outline_rounded,
+            size: 16,
+            color: MmColors.textDanger,
+          ),
+          const SizedBox(width: MmSpacing.sm),
+          Expanded(
+            child: Text(
+              message,
+              style: MmTypography.bodySmall.copyWith(
+                color: MmColors.textDanger,
+              ),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (onRetry != null) ...[
+            const SizedBox(width: MmSpacing.sm),
+            InkWell(
+              onTap: onRetry,
+              borderRadius: BorderRadius.circular(MmRadius.sm),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: MmSpacing.xs,
+                  vertical: MmSpacing.xxs,
+                ),
+                child: Text(
+                  'Retry',
+                  style: MmTypography.labelSmall.copyWith(
+                    color: MmColors.textDanger,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Last 7 Days Sales chart card (`46:487` / Live `107:73` & `108:538`).
 class _Last7DaysSalesCard extends StatelessWidget {
   final String totalLabel;
   final List<DailySalesBarData> bars;
   final double? minHeight;
+  final bool isLiveMode;
+  final bool isLoading;
+  final bool hasLoadedSales;
+  final bool hasAnySalesInWindow;
+  final String? errorMessage;
+  final VoidCallback? onRetry;
+  final VoidCallback? onNewSale;
 
   const _Last7DaysSalesCard({
     required this.totalLabel,
     required this.bars,
     this.minHeight,
+    this.isLiveMode = false,
+    this.isLoading = false,
+    this.hasLoadedSales = false,
+    this.hasAnySalesInWindow = false,
+    this.errorMessage,
+    this.onRetry,
+    this.onNewSale,
   });
 
   @override
   Widget build(BuildContext context) {
+    final showLoader = isLiveMode && isLoading && !hasLoadedSales;
+    final showError = isLiveMode && errorMessage != null && !hasLoadedSales;
+    final showEmpty = isLiveMode && hasLoadedSales && !hasAnySalesInWindow;
+    final showInlineError =
+        isLiveMode && errorMessage != null && hasLoadedSales;
+    final showBars = !showLoader && !showError && !showEmpty;
+
     return Container(
       constraints:
           minHeight != null ? BoxConstraints(minHeight: minHeight!) : null,
@@ -952,7 +1452,9 @@ class _Last7DaysSalesCard extends StatelessWidget {
         boxShadow: MmElevation.xs,
       ),
       child: Column(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        mainAxisAlignment: showBars
+            ? MainAxisAlignment.spaceBetween
+            : MainAxisAlignment.start,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -969,6 +1471,7 @@ class _Last7DaysSalesCard extends StatelessWidget {
               ),
               Text(
                 totalLabel,
+                key: const Key('dashboard_7day_total'),
                 style: MmTypography.codeMono.copyWith(
                   color: MmColors.textSecondary,
                 ),
@@ -976,47 +1479,90 @@ class _Last7DaysSalesCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: MmSpacing.lg),
-          // 7-Day Bars (`46:491`)
-          Padding(
-            padding: const EdgeInsets.only(
-              top: MmSpacing.xs,
-              left: MmSpacing.xs,
-              right: MmSpacing.xs,
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                for (var i = 0; i < bars.length; i++) ...[
-                  if (i > 0) const SizedBox(width: MmSpacing.xs),
-                  Expanded(
-                    child: Center(
-                      child: DailySalesBar.fromData(bars[i]),
+          if (showLoader)
+            const MmLoadingView(
+              key: Key('dashboard_sales_loading'),
+              message: 'Loading sales data...',
+            )
+          else if (showError)
+            MmErrorState(
+              key: const Key('dashboard_sales_error_state'),
+              title: 'Unable to load sales data',
+              message: errorMessage!,
+              onRetry: onRetry ?? () {},
+            )
+          else if (showEmpty)
+            MmEmptyState(
+              key: const Key('dashboard_sales_empty_state'),
+              icon: Icons.bar_chart_rounded,
+              title: 'No sales in the last 7 days',
+              message:
+                  'Completed POS sales will appear here automatically as daily totals.',
+              actionLabel: 'Start New Sale',
+              onAction: onNewSale,
+            )
+          else ...[
+            if (showInlineError) ...[
+              _SectionInlineErrorBanner(
+                key: const Key('dashboard_sales_inline_error'),
+                message: errorMessage!,
+                onRetry: onRetry,
+              ),
+              const SizedBox(height: MmSpacing.md),
+            ],
+            // 7-Day Bars (`46:491`)
+            Padding(
+              padding: const EdgeInsets.only(
+                top: MmSpacing.xs,
+                left: MmSpacing.xs,
+                right: MmSpacing.xs,
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  for (var i = 0; i < bars.length; i++) ...[
+                    if (i > 0) const SizedBox(width: MmSpacing.xs),
+                    Expanded(
+                      child: Center(
+                        child: DailySalesBar.fromData(bars[i]),
+                      ),
                     ),
-                  ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );
   }
 }
 
-/// Recent Alerts card (`46:527`).
+/// Recent Alerts card (`46:527` / Live `107:73` & `108:538`).
 class _RecentAlertsCard extends StatelessWidget {
   final String actionLabel;
   final List<AlertItemData> alerts;
   final VoidCallback onViewAll;
+  final bool isLoading;
+  final bool hasLoadedAlerts;
+  final String? errorMessage;
+  final VoidCallback? onRetry;
 
   const _RecentAlertsCard({
     required this.actionLabel,
     required this.alerts,
     required this.onViewAll,
+    this.isLoading = false,
+    this.hasLoadedAlerts = false,
+    this.errorMessage,
+    this.onRetry,
   });
 
   @override
   Widget build(BuildContext context) {
+    final showError = errorMessage != null && !hasLoadedAlerts;
+    final showInlineError = errorMessage != null && hasLoadedAlerts;
+
     return Container(
       padding: const EdgeInsets.all(MmSpacing.xl),
       decoration: BoxDecoration(
@@ -1063,50 +1609,131 @@ class _RecentAlertsCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: MmSpacing.md),
-          // Alerts List (`46:531`)
-          if (alerts.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: MmSpacing.xl),
-              child: Text(
-                'No active alerts right now.',
-                style: MmTypography.bodyMedium.copyWith(
-                  color: MmColors.textSecondary,
-                ),
-                textAlign: TextAlign.center,
-              ),
+          // Alerts Body (`46:531` / Live states `108:538`)
+          if (isLoading)
+            const MmLoadingView(
+              key: Key('dashboard_alerts_loading'),
+              message: 'Loading alerts...',
             )
-          else
-            Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var i = 0; i < alerts.length; i++) ...[
-                  if (i > 0) const SizedBox(height: MmSpacing.sm),
-                  AlertFeedItem.fromData(alerts[i], onTap: onViewAll),
+          else if (showError)
+            MmErrorState(
+              key: const Key('dashboard_alerts_error_state'),
+              title: 'Unable to load alerts',
+              message: errorMessage!,
+              onRetry: onRetry ?? () {},
+            )
+          else ...[
+            if (showInlineError) ...[
+              _SectionInlineErrorBanner(
+                key: const Key('dashboard_alerts_inline_error'),
+                message: errorMessage!,
+                onRetry: onRetry,
+              ),
+              const SizedBox(height: MmSpacing.md),
+            ],
+            if (alerts.isEmpty)
+              Padding(
+                key: const Key('dashboard_alerts_empty_state'),
+                padding: const EdgeInsets.symmetric(vertical: MmSpacing.xl),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: MmColors.bgBrandSubtle,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: MmColors.borderBrand,
+                          width: MmElevation.strokeThin,
+                        ),
+                      ),
+                      alignment: Alignment.center,
+                      child: const Icon(
+                        Icons.check_circle_outline_rounded,
+                        size: 20,
+                        color: MmColors.textBrand,
+                      ),
+                    ),
+                    const SizedBox(height: MmSpacing.sm),
+                    Text(
+                      'No active alerts right now.',
+                      style: MmTypography.bodyMedium.copyWith(
+                        color: MmColors.textSecondary,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              )
+            else
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < alerts.length; i++) ...[
+                    if (i > 0) const SizedBox(height: MmSpacing.sm),
+                    AlertFeedItem.fromData(alerts[i], onTap: onViewAll),
+                  ],
                 ],
-              ],
-            ),
+              ),
+          ],
         ],
       ),
     );
   }
 }
 
-/// Inventory Watchlist table card (`46:580`).
+/// Inventory Watchlist table card (`46:580` / Live `107:73`, `107:414`, `108:538`).
 class _InventoryWatchlistCard extends StatelessWidget {
   final List<InventoryWatchlistItemData> items;
+  final bool isLiveMode;
+  final bool isLoading;
+  final bool hasLoadedWatchlist;
+  final bool hasLiveSourceMedicines;
+  final String? errorMessage;
+  final String searchQuery;
   final bool showAddMedicine;
+  final bool showHorizontalScrollHint;
+  final VoidCallback? onRetry;
+  final VoidCallback onClearSearch;
+  final ValueChanged<InventoryWatchlistItemData> onRowTap;
   final VoidCallback onReceiveBatch;
   final VoidCallback onAddMedicine;
 
   const _InventoryWatchlistCard({
     required this.items,
+    this.isLiveMode = false,
+    this.isLoading = false,
+    this.hasLoadedWatchlist = false,
+    this.hasLiveSourceMedicines = false,
+    this.errorMessage,
+    this.searchQuery = '',
     this.showAddMedicine = true,
+    this.showHorizontalScrollHint = false,
+    this.onRetry,
+    required this.onClearSearch,
+    required this.onRowTap,
     required this.onReceiveBatch,
     required this.onAddMedicine,
   });
 
   @override
   Widget build(BuildContext context) {
+    final trimmedQuery = searchQuery.trim();
+    final showLoader = isLiveMode && !hasLoadedWatchlist && isLoading;
+    final showError =
+        isLiveMode && errorMessage != null && !hasLoadedWatchlist;
+    final showEmptyCatalog =
+        isLiveMode && hasLoadedWatchlist && !hasLiveSourceMedicines;
+    final showEmptySearch = !showLoader &&
+        !showError &&
+        !showEmptyCatalog &&
+        items.isEmpty &&
+        trimmedQuery.isNotEmpty;
+    final showInlineError =
+        isLiveMode && errorMessage != null && hasLoadedWatchlist;
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(MmSpacing.xl),
@@ -1159,39 +1786,114 @@ class _InventoryWatchlistCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: MmSpacing.md),
-          // Table Rows (`46:595`) with smooth horizontal scroll on narrow screens
-          Container(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(MmRadius.md),
-              border: Border.all(
-                color: MmColors.borderDefault,
-                width: MmElevation.strokeThin,
+          if (showLoader)
+            const MmLoadingView(
+              key: Key('dashboard_watchlist_loading'),
+              message: 'Loading medicines...',
+            )
+          else if (showError)
+            MmErrorState(
+              key: const Key('dashboard_watchlist_error_state'),
+              title: 'Unable to load watchlist',
+              message: errorMessage!,
+              onRetry: onRetry ?? () {},
+            )
+          else if (showEmptyCatalog)
+            MmEmptyState(
+              key: const Key('dashboard_watchlist_empty_catalog'),
+              icon: Icons.medication_outlined,
+              title: 'No active medicines yet',
+              message: showAddMedicine
+                  ? 'Add medicines to your pharmacy catalog to monitor stock levels and expiry status here.'
+                  : 'Active medicines will appear here once added to the pharmacy catalog.',
+              actionLabel: showAddMedicine ? 'Add Medicine' : null,
+              onAction: showAddMedicine ? onAddMedicine : null,
+            )
+          else if (showEmptySearch)
+            MmEmptyState(
+              key: const Key('dashboard_watchlist_empty_search'),
+              icon: Icons.search_off_rounded,
+              title: 'No medicines match your search',
+              message:
+                  'No inventory items match "$trimmedQuery". Try another medicine name, category, or batch.',
+              actionLabel: 'Clear Search',
+              onAction: onClearSearch,
+            )
+          else ...[
+            if (showInlineError) ...[
+              _SectionInlineErrorBanner(
+                key: const Key('dashboard_watchlist_inline_error'),
+                message: errorMessage!,
+                onRetry: onRetry,
+              ),
+              const SizedBox(height: MmSpacing.md),
+            ],
+            // Table Rows (`46:595`) with smooth horizontal scroll on narrow screens
+            Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(MmRadius.md),
+                border: Border.all(
+                  color: MmColors.borderDefault,
+                  width: MmElevation.strokeThin,
+                ),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: LayoutBuilder(
+                builder: (context, tableConstraints) {
+                  final tableWidth = math.max(
+                    tableConstraints.maxWidth,
+                    _DashboardBreakpoints.tableMinWidth,
+                  );
+                  return SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: SizedBox(
+                      width: tableWidth,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const DataTableHeaderRow(),
+                          for (final item in items)
+                            InventoryWatchlistRow(
+                              key: item.medicineId != null
+                                  ? Key(
+                                      'dashboard_watchlist_row_${item.medicineId}',
+                                    )
+                                  : null,
+                              item: item,
+                              onTap: () => onRowTap(item),
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
               ),
             ),
-            clipBehavior: Clip.antiAlias,
-            child: LayoutBuilder(
-              builder: (context, tableConstraints) {
-                final tableWidth = math.max(
-                  tableConstraints.maxWidth,
-                  _DashboardBreakpoints.tableMinWidth,
-                );
-                return SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: SizedBox(
-                    width: tableWidth,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const DataTableHeaderRow(),
-                        for (final item in items)
-                          InventoryWatchlistRow(item: item),
-                      ],
+            if (showHorizontalScrollHint) ...[
+              const SizedBox(height: MmSpacing.sm),
+              Row(
+                key: const Key('dashboard_watchlist_scroll_hint'),
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(
+                    Icons.swipe_rounded,
+                    size: 14,
+                    color: MmColors.textMuted,
+                  ),
+                  const SizedBox(width: MmSpacing.xs),
+                  Flexible(
+                    child: Text(
+                      'Scroll horizontally to view all columns',
+                      style: MmTypography.bodySmall.copyWith(
+                        color: MmColors.textMuted,
+                      ),
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                );
-              },
-            ),
-          ),
+                ],
+              ),
+            ],
+          ],
         ],
       ),
     );

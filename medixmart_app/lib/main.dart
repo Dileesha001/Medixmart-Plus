@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'config/app_theme.dart';
@@ -82,9 +83,6 @@ class _MedixmartAppState extends State<MedixmartApp> {
     _ownsAuthProvider = widget.authProvider == null;
     _authProvider = widget.authProvider ?? AuthProvider();
 
-    _ownsDashboardProvider = widget.dashboardProvider == null;
-    _dashboardProvider = widget.dashboardProvider ?? DashboardProvider();
-
     _ownsApiClient = widget.apiClient == null;
     _apiClient = widget.apiClient ??
         ApiClient(
@@ -95,12 +93,20 @@ class _MedixmartAppState extends State<MedixmartApp> {
     };
 
     _medicineService = MedicineService(_apiClient);
+    _saleService = SaleService(_apiClient);
+    _alertService = AlertService(_apiClient);
+
+    _ownsDashboardProvider = widget.dashboardProvider == null;
+    _dashboardProvider = widget.dashboardProvider ??
+        DashboardProvider(
+          saleService: _saleService,
+          medicineService: _medicineService,
+          alertService: _alertService,
+        );
 
     _ownsMedicineProvider = widget.medicineProvider == null;
     _medicineProvider = widget.medicineProvider ??
         MedicineProvider(service: _medicineService);
-
-    _alertService = AlertService(_apiClient);
 
     _ownsAlertProvider = widget.alertProvider == null;
     _alertProvider =
@@ -126,13 +132,19 @@ class _MedixmartAppState extends State<MedixmartApp> {
         );
     _serverConfigProvider.loadSavedHost();
 
-    _saleService = SaleService(_apiClient);
-
     _ownsPosProvider = widget.posProvider == null;
     _posProvider = widget.posProvider ??
         PosProvider(
           saleService: _saleService,
           medicineService: _medicineService,
+          onSaleCompleted: () {
+            unawaited(_alertProvider.refreshDashboardPreview());
+            if (_dashboardProvider.selectedNavId == 'dashboard') {
+              unawaited(_dashboardProvider.refresh(silent: true));
+            } else {
+              _dashboardProvider.markDirty();
+            }
+          },
         );
 
     _authProvider.addListener(_handleAuthStateChanged);
@@ -145,7 +157,7 @@ class _MedixmartAppState extends State<MedixmartApp> {
       _staffUserProvider.reset();
       _adminWorkspaceProvider.reset();
       _posProvider.reset();
-      _dashboardProvider.selectNavItem('dashboard');
+      _dashboardProvider.reset();
       _navigatorKey.currentState?.popUntil((route) => route.isFirst);
     }
   }
@@ -159,8 +171,8 @@ class _MedixmartAppState extends State<MedixmartApp> {
     if (_ownsStaffUserProvider) _staffUserProvider.dispose();
     if (_ownsAlertProvider) _alertProvider.dispose();
     if (_ownsMedicineProvider) _medicineProvider.dispose();
-    if (_ownsApiClient) _apiClient.close();
     if (_ownsDashboardProvider) _dashboardProvider.dispose();
+    if (_ownsApiClient) _apiClient.close();
     if (_ownsAuthProvider) _authProvider.dispose();
     super.dispose();
   }
