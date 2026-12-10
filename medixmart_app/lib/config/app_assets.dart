@@ -23,6 +23,7 @@ abstract final class AppAssets {
   static const String navDashboard = 'assets/icons/nav_dashboard.svg';
   static const String navCheckout = 'assets/icons/nav_checkout.svg';
   static const String navMedicines = 'assets/icons/nav_medicines.svg';
+  static const String navSuppliers = 'assets/icons/nav_suppliers.svg';
   static const String navReceiveBatches =
       'assets/icons/nav_receive_batches.svg';
   static const String navAlerts = 'assets/icons/nav_alerts.svg';

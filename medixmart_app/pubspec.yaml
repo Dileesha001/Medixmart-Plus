@@ -36,6 +36,7 @@ flutter:
     - assets/icons/nav_dashboard.svg
     - assets/icons/nav_checkout.svg
     - assets/icons/nav_medicines.svg
+    - assets/icons/nav_suppliers.svg
     - assets/icons/nav_receive_batches.svg
     - assets/icons/nav_alerts.svg
     - assets/icons/nav_customers.svg

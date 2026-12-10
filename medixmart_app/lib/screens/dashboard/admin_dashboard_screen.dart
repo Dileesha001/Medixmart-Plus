@@ -26,6 +26,7 @@ import '../administration/staff_security_screen.dart';
 import '../alerts/alerts_screen.dart';
 import '../medicines/medicines_screen.dart';
 import '../pos/pos_screen.dart';
+import '../suppliers/suppliers_screen.dart';
 
 /// Responsive width breakpoints for the Medixmart Plus Admin Dashboard.
 abstract final class _DashboardBreakpoints {
@@ -196,6 +197,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     if (item.id == 'dashboard' ||
         item.id == 'checkout' ||
         item.id == 'medicines' ||
+        item.id == 'suppliers' ||
         item.id == 'alerts') {
       _selectNavItem(item.id);
       return;
@@ -293,6 +295,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               }
             },
           );
+        } else if (selectedNavId == 'suppliers') {
+          mainArea = SuppliersScreen(
+            showMenuButton: !showPermanentSidebar,
+            onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+          );
         } else if (selectedNavId == 'alerts') {
           mainArea = AlertsScreen(
             showMenuButton: !showPermanentSidebar,
@@ -387,7 +394,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 }
 
-/// Left sidebar (`46:356`): Brand header, 7 navigation items, and Admin User footer.
+/// Left sidebar (`46:356`): Brand header, 8 navigation items, and Admin User footer.
 class _DashboardSidebar extends StatelessWidget {
   final ValueChanged<SidebarNavItemData> onNavTap;
   final VoidCallback onAccountTap;

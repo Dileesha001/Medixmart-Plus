@@ -11,18 +11,21 @@ import 'package:medixmart_app/models/category_model.dart';
 import 'package:medixmart_app/models/medicine_model.dart';
 import 'package:medixmart_app/models/paginated_response.dart';
 import 'package:medixmart_app/models/sale_model.dart';
+import 'package:medixmart_app/models/supplier_model.dart';
 import 'package:medixmart_app/models/user_model.dart';
 import 'package:medixmart_app/providers/alert_provider.dart';
 import 'package:medixmart_app/providers/auth_provider.dart';
 import 'package:medixmart_app/providers/dashboard_provider.dart';
 import 'package:medixmart_app/providers/medicine_provider.dart';
 import 'package:medixmart_app/providers/pos_provider.dart';
+import 'package:medixmart_app/providers/supplier_provider.dart';
 import 'package:medixmart_app/screens/dashboard/admin_dashboard_screen.dart';
 import 'package:medixmart_app/services/alert_service.dart';
 import 'package:medixmart_app/services/api_client.dart';
 import 'package:medixmart_app/services/auth_service.dart';
 import 'package:medixmart_app/services/medicine_service.dart';
 import 'package:medixmart_app/services/sale_service.dart';
+import 'package:medixmart_app/services/supplier_service.dart';
 import 'package:provider/provider.dart';
 
 class _StubMedicineService extends MedicineService {
@@ -64,9 +67,45 @@ class _StubMedicineService extends MedicineService {
       );
 }
 
+class _StubSupplierService extends SupplierService {
+  _StubSupplierService() : super(ApiClient());
+
+  @override
+  Future<PaginatedResponse<SupplierModel>> fetchSuppliers({
+    String? search,
+    String isActive = 'true',
+    int page = 1,
+    int limit = 20,
+    String sortBy = 'name',
+    String sortOrder = 'asc',
+  }) async =>
+      const PaginatedResponse(
+        items: [
+          SupplierModel(
+            id: 1,
+            name: 'Shell Hemas Distributors',
+            contactPerson: 'Dr. Nimal Perera',
+            phone: '+94 11 269 1234',
+            email: 'orders@hemaspharma.lk',
+            address: 'Colombo 02',
+            isActive: true,
+          ),
+        ],
+        pagination: PaginationMeta(
+          page: 1,
+          limit: 20,
+          totalRecords: 1,
+          totalPages: 1,
+          hasNextPage: false,
+          hasPrevPage: false,
+        ),
+      );
+}
+
 Widget _buildDashboardTestApp({
   AuthProvider? authProvider,
   MedicineProvider? medicineProvider,
+  SupplierProvider? supplierProvider,
 }) {
   return MultiProvider(
     providers: [
@@ -76,6 +115,11 @@ Widget _buildDashboardTestApp({
         create: (_) =>
             medicineProvider ??
             MedicineProvider(service: _StubMedicineService()),
+      ),
+      ChangeNotifierProvider(
+        create: (_) =>
+            supplierProvider ??
+            SupplierProvider(service: _StubSupplierService()),
       ),
     ],
     child: MaterialApp(
@@ -232,6 +276,39 @@ void main() {
     // Sidebar remains mounted on desktop
     expect(find.text('Medixmart Plus'), findsOneWidget);
     expect(find.byKey(const Key('medicines_add_button')), findsOneWidget);
+  });
+
+  testWidgets(
+      'Clicking Suppliers in sidebar switches main content to SuppliersScreen inside persistent shell',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final authProvider = AuthProvider(
+      initialStatus: AuthStatus.authenticated,
+      initialUser: const UserModel(
+        id: 1,
+        username: 'admin',
+        role: 'admin',
+        fullName: 'Ravindu Bandara',
+      ),
+      initialToken: 'jwt',
+    );
+
+    await tester.pumpWidget(
+      _buildDashboardTestApp(authProvider: authProvider),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Suppliers'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Shell Hemas Distributors'), findsOneWidget);
+    // Sidebar remains mounted on desktop
+    expect(find.text('Medixmart Plus'), findsOneWidget);
+    expect(find.byKey(const Key('suppliers_add_button')), findsOneWidget);
   });
 
   // ===========================================================================

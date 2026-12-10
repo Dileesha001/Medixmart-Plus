@@ -179,6 +179,11 @@ abstract final class AdminDashboardDefaults {
       iconAsset: AppAssets.navMedicines,
     ),
     SidebarNavItemData(
+      id: 'suppliers',
+      label: 'Suppliers',
+      iconAsset: AppAssets.navSuppliers,
+    ),
+    SidebarNavItemData(
       id: 'receive_batches',
       label: 'Receive Batches',
       iconAsset: AppAssets.navReceiveBatches,
