@@ -10,6 +10,7 @@ import 'providers/medicine_provider.dart';
 import 'providers/pos_provider.dart';
 import 'providers/server_config_provider.dart';
 import 'providers/staff_user_provider.dart';
+import 'providers/supplier_provider.dart';
 import 'screens/auth/auth_gate.dart';
 import 'services/admin_settings_service.dart';
 import 'services/alert_service.dart';
@@ -17,6 +18,7 @@ import 'services/api_client.dart';
 import 'services/medicine_service.dart';
 import 'services/sale_service.dart';
 import 'services/staff_user_service.dart';
+import 'services/supplier_service.dart';
 
 void main() {
   runApp(const MedixmartApp());
@@ -32,6 +34,7 @@ class MedixmartApp extends StatefulWidget {
   final AdminWorkspaceProvider? adminWorkspaceProvider;
   final ServerConfigProvider? serverConfigProvider;
   final PosProvider? posProvider;
+  final SupplierProvider? supplierProvider;
 
   const MedixmartApp({
     super.key,
@@ -44,6 +47,7 @@ class MedixmartApp extends StatefulWidget {
     this.adminWorkspaceProvider,
     this.serverConfigProvider,
     this.posProvider,
+    this.supplierProvider,
   });
 
   @override
@@ -66,6 +70,8 @@ class _MedixmartAppState extends State<MedixmartApp> {
   late final ServerConfigProvider _serverConfigProvider;
   late final SaleService _saleService;
   late final PosProvider _posProvider;
+  late final SupplierService _supplierService;
+  late final SupplierProvider _supplierProvider;
 
   late final bool _ownsAuthProvider;
   late final bool _ownsDashboardProvider;
@@ -76,6 +82,7 @@ class _MedixmartAppState extends State<MedixmartApp> {
   late final bool _ownsAdminWorkspaceProvider;
   late final bool _ownsServerConfigProvider;
   late final bool _ownsPosProvider;
+  late final bool _ownsSupplierProvider;
 
   @override
   void initState() {
@@ -147,12 +154,18 @@ class _MedixmartAppState extends State<MedixmartApp> {
           },
         );
 
+    _supplierService = SupplierService(_apiClient);
+    _ownsSupplierProvider = widget.supplierProvider == null;
+    _supplierProvider = widget.supplierProvider ??
+        SupplierProvider(service: _supplierService);
+
     _authProvider.addListener(_handleAuthStateChanged);
   }
 
   void _handleAuthStateChanged() {
     if (!_authProvider.isAuthenticated) {
       _medicineProvider.reset();
+      _supplierProvider.reset();
       _alertProvider.reset();
       _staffUserProvider.reset();
       _adminWorkspaceProvider.reset();
@@ -165,6 +178,7 @@ class _MedixmartAppState extends State<MedixmartApp> {
   @override
   void dispose() {
     _authProvider.removeListener(_handleAuthStateChanged);
+    if (_ownsSupplierProvider) _supplierProvider.dispose();
     if (_ownsPosProvider) _posProvider.dispose();
     if (_ownsServerConfigProvider) _serverConfigProvider.dispose();
     if (_ownsAdminWorkspaceProvider) _adminWorkspaceProvider.dispose();
@@ -208,6 +222,10 @@ class _MedixmartAppState extends State<MedixmartApp> {
         Provider<SaleService>.value(value: _saleService),
         ChangeNotifierProvider<PosProvider>.value(
           value: _posProvider,
+        ),
+        Provider<SupplierService>.value(value: _supplierService),
+        ChangeNotifierProvider<SupplierProvider>.value(
+          value: _supplierProvider,
         ),
       ],
       child: MaterialApp(
