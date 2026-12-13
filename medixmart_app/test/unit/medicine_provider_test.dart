@@ -648,5 +648,180 @@ void main() {
       expect(provider.pagination.page, 2);
       expect(service.fetchRequests.length, countAfterInit + 1);
     });
+
+    group('selectableMedicines cache', () {
+      test(
+          'ensureSelectableLoaded fetches active medicines sorted A-Z once and filters out inactive entries',
+          () async {
+        final service = _FakeMedicineService();
+        service.onFetchMedicines = (req) async {
+          return const PaginatedResponse(
+            items: [
+              MedicineModel(
+                id: 3,
+                categoryId: 1,
+                name: 'Zyrtec 10mg',
+                sellingPrice: 35,
+                isActive: true,
+              ),
+              MedicineModel(
+                id: 2,
+                categoryId: 2,
+                name: 'Amoxil 250',
+                sellingPrice: 45,
+                isActive: true,
+              ),
+              MedicineModel(
+                id: 4,
+                categoryId: 1,
+                name: 'Legacy Inactive Med',
+                sellingPrice: 10,
+                isActive: false,
+              ),
+            ],
+            pagination: PaginationMeta(
+              page: 1,
+              limit: 100,
+              totalRecords: 3,
+              totalPages: 1,
+              hasNextPage: false,
+              hasPrevPage: false,
+            ),
+          );
+        };
+
+        final provider = MedicineProvider(service: service);
+        addTearDown(provider.dispose);
+
+        await provider.ensureSelectableLoaded();
+        await provider.ensureSelectableLoaded();
+
+        expect(service.fetchRequests.length, 1);
+        expect(service.fetchRequests.single.isActive, 'true');
+        expect(
+          service.fetchRequests.single.limit,
+          MedicineProvider.selectableFetchLimit,
+        );
+        expect(service.fetchRequests.single.sortBy, 'name');
+        expect(service.fetchRequests.single.sortOrder, 'asc');
+        expect(provider.hasLoadedSelector, isTrue);
+        expect(
+          provider.selectableMedicines.map((m) => m.name).toList(),
+          ['Amoxil 250', 'Zyrtec 10mg'],
+        );
+        expect(provider.findById(2)?.name, 'Amoxil 250');
+        expect(provider.findById(4), isNull);
+
+        await provider.ensureSelectableLoaded(forceRefresh: true);
+        expect(service.fetchRequests.length, 2);
+      });
+
+      test(
+          'create, update, deactivate, and reactivate sync selectableMedicines immediately without requiring directory load',
+          () async {
+        final service = _FakeMedicineService();
+        service.onCreateMedicine = (input) async => MedicineModel(
+              id: 50,
+              categoryId: input.categoryId,
+              categoryName: 'Analgesics',
+              name: input.name,
+              sellingPrice: input.sellingPrice,
+              isActive: true,
+            );
+        service.onUpdateMedicine = (id, input) async => MedicineModel(
+              id: id,
+              categoryId: input.categoryId,
+              categoryName: 'Analgesics',
+              name: input.name,
+              sellingPrice: input.sellingPrice,
+              isActive: input.isActive ?? true,
+            );
+        service.onReactivateMedicine = (id) async => MedicineModel(
+              id: id,
+              categoryId: 1,
+              name: 'Cetirizine 10mg',
+              sellingPrice: 30,
+              isActive: true,
+            );
+
+        final provider = MedicineProvider(service: service);
+        addTearDown(provider.dispose);
+
+        // Create before directory has ever been loaded -> selectable cache updated, no wasted directory fetch
+        await provider.createMedicine(
+          const MedicineInput(
+            categoryId: 1,
+            name: 'Panadol Extra',
+            sellingPrice: 30,
+          ),
+        );
+        expect(service.fetchRequests, isEmpty);
+        expect(provider.selectableMedicines.single.id, 50);
+        expect(provider.findById(50)?.name, 'Panadol Extra');
+
+        // Update name -> re-sorted in selectable cache
+        await provider.updateMedicine(
+          50,
+          const MedicineInput(
+            categoryId: 1,
+            name: 'Cetirizine 10mg',
+            sellingPrice: 30,
+          ),
+        );
+        expect(provider.selectableMedicines.single.name, 'Cetirizine 10mg');
+
+        // Deactivate -> immediately removed from active selector cache
+        await provider.deactivateMedicine(50);
+        expect(provider.selectableMedicines, isEmpty);
+
+        // Reactivate -> re-added to active selector cache
+        await provider.reactivateMedicine(50);
+        expect(provider.selectableMedicines.single.name, 'Cetirizine 10mg');
+      });
+
+      test(
+          'ensureSelectableLoaded reports selectorError and discards stale responses arriving after reset',
+          () async {
+        final service = _FakeMedicineService();
+        service.onFetchMedicines = (_) async {
+          throw const ApiException(
+            code: 'NETWORK_ERROR',
+            message: 'Pharmacy server unreachable.',
+            statusCode: 0,
+          );
+        };
+
+        final provider = MedicineProvider(service: service);
+        addTearDown(provider.dispose);
+
+        await provider.ensureSelectableLoaded();
+        expect(provider.selectorError, 'Pharmacy server unreachable.');
+        expect(provider.selectableMedicines, isEmpty);
+
+        final slowLoad = Completer<PaginatedResponse<MedicineModel>>();
+        service.onFetchMedicines = (_) => slowLoad.future;
+
+        final future = provider.ensureSelectableLoaded(forceRefresh: true);
+        provider.reset();
+        slowLoad.complete(
+          const PaginatedResponse(
+            items: [
+              MedicineModel(
+                id: 99,
+                categoryId: 1,
+                name: 'Stale Medicine',
+                sellingPrice: 15,
+              ),
+            ],
+            pagination: PaginationMeta.empty(),
+          ),
+        );
+        await future;
+
+        expect(provider.selectableMedicines, isEmpty);
+        expect(provider.hasLoadedSelector, isFalse);
+        expect(provider.selectorError, isNull);
+      });
+    });
   });
 }

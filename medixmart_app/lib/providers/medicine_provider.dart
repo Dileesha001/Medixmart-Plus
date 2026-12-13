@@ -35,6 +35,7 @@ class MedicineProvider extends ChangeNotifier {
   final Duration _searchDebounce;
 
   static const int defaultPageLimit = 20;
+  static const int selectableFetchLimit = 100;
 
   List<CategoryModel> _categories = const [];
   List<MedicineModel> _medicines = const [];
@@ -57,7 +58,14 @@ class MedicineProvider extends ChangeNotifier {
   bool _sortAscending = true;
   int _currentPage = 1;
 
+  // Selectable cache slice (MedicineSelector / Receive Stock / Inventory forms)
+  List<MedicineModel> _selectableMedicines = const [];
+  bool _isSelectorLoading = false;
+  bool _hasLoadedSelector = false;
+  String? _selectorError;
+
   int _requestSeq = 0;
+  int _selectorRequestSeq = 0;
   int _resetEpoch = 0;
   Timer? _searchDebounceTimer;
 
@@ -89,6 +97,24 @@ class MedicineProvider extends ChangeNotifier {
       _selectedCategoryId != null ||
       _statusFilter != MedicineStatusFilter.active;
 
+  // Selectable cache getters
+  List<MedicineModel> get selectableMedicines => _selectableMedicines;
+  bool get isSelectorLoading => _isSelectorLoading;
+  bool get hasLoadedSelector => _hasLoadedSelector;
+  String? get selectorError => _selectorError;
+
+  /// Resolves a medicine by [id] from the active selector cache or loaded catalog.
+  MedicineModel? findById(int? id) {
+    if (id == null) return null;
+    for (final medicine in _selectableMedicines) {
+      if (medicine.id == id) return medicine;
+    }
+    for (final medicine in _medicines) {
+      if (medicine.id == id) return medicine;
+    }
+    return null;
+  }
+
   void _safeNotify() {
     if (!_isDisposed) {
       notifyListeners();
@@ -111,6 +137,53 @@ class MedicineProvider extends ChangeNotifier {
       loadCategories(),
       _fetchMedicines(page: _currentPage),
     ]);
+  }
+
+  /// Loads active medicines (sorted A–Z) for reusable [MedicineSelector] pickers.
+  Future<void> ensureSelectableLoaded({bool forceRefresh = false}) async {
+    if (!forceRefresh && (_hasLoadedSelector || _isSelectorLoading)) return;
+
+    final seq = ++_selectorRequestSeq;
+    final epoch = _resetEpoch;
+    _isSelectorLoading = true;
+    _selectorError = null;
+    _safeNotify();
+
+    try {
+      final response = await _service.fetchMedicines(
+        isActive: 'true',
+        page: 1,
+        limit: selectableFetchLimit,
+        sortBy: 'name',
+        sortOrder: 'asc',
+      );
+
+      if (seq != _selectorRequestSeq || epoch != _resetEpoch || _isDisposed) {
+        return;
+      }
+
+      final activeOnly = response.items.where((m) => m.isActive).toList()
+        ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      _selectableMedicines = List.unmodifiable(activeOnly);
+      _hasLoadedSelector = true;
+      _selectorError = null;
+    } on ApiException catch (e) {
+      if (seq != _selectorRequestSeq || epoch != _resetEpoch || _isDisposed) {
+        return;
+      }
+      _selectorError = e.message;
+    } catch (_) {
+      if (seq != _selectorRequestSeq || epoch != _resetEpoch || _isDisposed) {
+        return;
+      }
+      _selectorError =
+          'Unable to load medicines. Please verify server connection and retry.';
+    } finally {
+      if (seq == _selectorRequestSeq && epoch == _resetEpoch && !_isDisposed) {
+        _isSelectorLoading = false;
+        _safeNotify();
+      }
+    }
   }
 
   Future<void> loadCategories() async {
@@ -303,43 +376,95 @@ class MedicineProvider extends ChangeNotifier {
     });
   }
 
+  void _syncSelectableCache(MedicineModel medicine) {
+    final next = _selectableMedicines
+        .where((item) => item.id != medicine.id)
+        .toList();
+    if (medicine.isActive) {
+      next.add(medicine);
+      next.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    }
+    _selectableMedicines = List.unmodifiable(next);
+    _selectorError = null;
+  }
+
+  void _removeFromSelectableCache(int id) {
+    if (_selectableMedicines.every((item) => item.id != id)) return;
+    _selectableMedicines = List.unmodifiable(
+      _selectableMedicines.where((item) => item.id != id),
+    );
+  }
+
   Future<MedicineModel> createMedicine(MedicineInput input) {
+    final epoch = _resetEpoch;
     return _runMutation(() async {
       final created = await _service.createMedicine(input);
-      await _fetchMedicines(page: _currentPage);
+      if (epoch == _resetEpoch && !_isDisposed) {
+        _syncSelectableCache(created);
+        if (_hasLoadedOnce) {
+          await _fetchMedicines(page: _currentPage);
+        } else {
+          _safeNotify();
+        }
+      }
       return created;
     });
   }
 
   Future<MedicineModel> updateMedicine(int id, MedicineInput input) {
+    final epoch = _resetEpoch;
     return _runMutation(() async {
       final updated = await _service.updateMedicine(id, input);
-      await _fetchMedicines(page: _currentPage);
+      if (epoch == _resetEpoch && !_isDisposed) {
+        _syncSelectableCache(updated);
+        if (_hasLoadedOnce) {
+          await _fetchMedicines(page: _currentPage);
+        } else {
+          _safeNotify();
+        }
+      }
       return updated;
     });
   }
 
   Future<void> deactivateMedicine(int id) {
+    final epoch = _resetEpoch;
     return _runMutation(() async {
       await _service.deactivateMedicine(id);
-      final shouldStepBack = _statusFilter == MedicineStatusFilter.active &&
-          _medicines.length == 1 &&
-          _currentPage > 1;
-      final targetPage = shouldStepBack ? _currentPage - 1 : _currentPage;
-      _currentPage = targetPage;
-      await _fetchMedicines(page: targetPage);
+      if (epoch == _resetEpoch && !_isDisposed) {
+        _removeFromSelectableCache(id);
+        if (_hasLoadedOnce) {
+          final shouldStepBack = _statusFilter == MedicineStatusFilter.active &&
+              _medicines.length == 1 &&
+              _currentPage > 1;
+          final targetPage = shouldStepBack ? _currentPage - 1 : _currentPage;
+          _currentPage = targetPage;
+          await _fetchMedicines(page: targetPage);
+        } else {
+          _safeNotify();
+        }
+      }
     });
   }
 
   Future<MedicineModel> reactivateMedicine(int id) {
+    final epoch = _resetEpoch;
     return _runMutation(() async {
       final updated = await _service.reactivateMedicine(id);
-      final shouldStepBack = _statusFilter == MedicineStatusFilter.inactive &&
-          _medicines.length == 1 &&
-          _currentPage > 1;
-      final targetPage = shouldStepBack ? _currentPage - 1 : _currentPage;
-      _currentPage = targetPage;
-      await _fetchMedicines(page: targetPage);
+      if (epoch == _resetEpoch && !_isDisposed) {
+        _syncSelectableCache(updated);
+        if (_hasLoadedOnce) {
+          final shouldStepBack =
+              _statusFilter == MedicineStatusFilter.inactive &&
+                  _medicines.length == 1 &&
+                  _currentPage > 1;
+          final targetPage = shouldStepBack ? _currentPage - 1 : _currentPage;
+          _currentPage = targetPage;
+          await _fetchMedicines(page: targetPage);
+        } else {
+          _safeNotify();
+        }
+      }
       return updated;
     });
   }
@@ -349,6 +474,7 @@ class MedicineProvider extends ChangeNotifier {
     _searchDebounceTimer?.cancel();
     _searchDebounceTimer = null;
     _requestSeq++;
+    _selectorRequestSeq++;
     _resetEpoch++;
 
     final hadState = _hasLoadedOnce ||
@@ -364,7 +490,11 @@ class MedicineProvider extends ChangeNotifier {
         _categoriesError != null ||
         _isLoading ||
         _isRefreshing ||
-        _isCategoriesLoading;
+        _isCategoriesLoading ||
+        _selectableMedicines.isNotEmpty ||
+        _isSelectorLoading ||
+        _hasLoadedSelector ||
+        _selectorError != null;
 
     _categories = const [];
     _medicines = const [];
@@ -381,6 +511,11 @@ class MedicineProvider extends ChangeNotifier {
     _sortField = MedicineSortField.name;
     _sortAscending = true;
     _currentPage = 1;
+
+    _selectableMedicines = const [];
+    _isSelectorLoading = false;
+    _hasLoadedSelector = false;
+    _selectorError = null;
 
     if (hadState) {
       _safeNotify();
