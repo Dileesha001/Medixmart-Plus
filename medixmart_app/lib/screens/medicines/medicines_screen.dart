@@ -171,11 +171,11 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
       context,
       initialMedicine: medicine,
     );
-    if (saved && mounted) {
+    if (saved != null && mounted) {
       _showSnackBar(
         medicine == null
             ? 'Medicine added to catalog.'
-            : "Medicine '${medicine.name}' updated.",
+            : "Medicine '${saved.name}' updated.",
       );
     }
   }

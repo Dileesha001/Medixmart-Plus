@@ -65,6 +65,16 @@ class MedicineModel {
     return dosageForm;
   }
 
+  /// Concise metadata line shown under the medicine name in [MedicineSelector].
+  String get selectorSubtitle {
+    final parts = <String>[
+      if (categoryName != null && categoryName!.isNotEmpty) categoryName!,
+      formAndStrength,
+      if (genericName != null && genericName!.isNotEmpty) genericName!,
+    ];
+    return parts.join(' · ');
+  }
+
   factory MedicineModel.fromJson(Map<String, dynamic> json) {
     final rawStock = json['available_stock'] ?? json['total_stock'];
     final rawBatch = (json['earliest_batch_number'] ??

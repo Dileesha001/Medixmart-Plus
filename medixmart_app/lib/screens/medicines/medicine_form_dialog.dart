@@ -5,7 +5,9 @@ import '../../models/api_exception.dart';
 import '../../models/category_model.dart';
 import '../../models/medicine_model.dart';
 import '../../providers/medicine_provider.dart';
+import '../../utils/validators.dart';
 import '../../widgets/mm_button.dart';
+import '../../widgets/mm_dropdown_field.dart';
 import '../../widgets/mm_input_field.dart';
 import 'category_modal.dart';
 
@@ -24,19 +26,19 @@ const List<String> kDefaultDosageForms = [
   'Other',
 ];
 
-/// Opens the Add / Edit Medicine dialog and returns `true` if a change was saved.
-Future<bool> showMedicineFormDialog(
+/// Opens the Add / Edit Medicine dialog and returns the saved [MedicineModel],
+/// or `null` if cancelled.
+Future<MedicineModel?> showMedicineFormDialog(
   BuildContext context, {
   MedicineModel? initialMedicine,
-}) async {
-  final saved = await showDialog<bool>(
+}) {
+  return showDialog<MedicineModel>(
     context: context,
     barrierDismissible: false,
     builder: (dialogContext) {
       return _MedicineFormDialog(initialMedicine: initialMedicine);
     },
   );
-  return saved ?? false;
 }
 
 class _MedicineFormDialog extends StatefulWidget {
@@ -95,6 +97,16 @@ class _MedicineFormDialogState extends State<_MedicineFormDialog> {
     if (!_dosageOptions.contains(_selectedDosageForm)) {
       _dosageOptions.add(_selectedDosageForm);
     }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final provider = context.read<MedicineProvider>();
+      if (provider.categories.isEmpty &&
+          !provider.isCategoriesLoading &&
+          provider.categoriesError == null) {
+        provider.loadCategories();
+      }
+    });
   }
 
   @override
@@ -175,13 +187,14 @@ class _MedicineFormDialogState extends State<_MedicineFormDialog> {
     setState(() => _isSubmitting = true);
     try {
       final provider = context.read<MedicineProvider>();
+      final MedicineModel saved;
       if (_isEditing) {
-        await provider.updateMedicine(widget.initialMedicine!.id, input);
+        saved = await provider.updateMedicine(widget.initialMedicine!.id, input);
       } else {
-        await provider.createMedicine(input);
+        saved = await provider.createMedicine(input);
       }
       if (!mounted) return;
-      Navigator.of(context).pop(true);
+      Navigator.of(context).pop(saved);
     } on ApiException catch (e) {
       if (!mounted) return;
       final fieldErrors = <String, String>{};
@@ -231,6 +244,7 @@ class _MedicineFormDialogState extends State<_MedicineFormDialog> {
     final effectiveCategoryId = hasSelectedCategory ? _selectedCategoryId : null;
 
     return Dialog(
+      key: const Key('medicine_form_dialog'),
       backgroundColor: MmColors.bgSurface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(MmRadius.lg),
@@ -274,7 +288,7 @@ class _MedicineFormDialogState extends State<_MedicineFormDialog> {
                       tooltip: 'Close',
                       onPressed: _isSubmitting
                           ? null
-                          : () => Navigator.of(context).pop(false),
+                          : () => Navigator.of(context).pop(null),
                       icon: const Icon(
                         Icons.close_rounded,
                         size: 20,
@@ -331,83 +345,62 @@ class _MedicineFormDialogState extends State<_MedicineFormDialog> {
                   errorText: _serverFieldErrors['name'],
                   textInputAction: TextInputAction.next,
                   onChanged: (_) => _clearFieldError('name'),
-                  validator: (value) {
-                    if (value == null || value.trim().isEmpty) {
-                      return 'Medicine name is required.';
-                    }
-                    return null;
-                  },
+                  validator: (value) => MmValidators.requiredText(
+                    value,
+                    fieldName: 'Medicine name',
+                  ),
                 ),
                 const SizedBox(height: MmSpacing.md),
 
                 // Category dropdown + inline "+ New" shortcut
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text('Category *', style: MmTypography.labelMedium),
-                        TextButton.icon(
-                          key: const Key('medicine_form_new_category'),
-                          onPressed:
-                              _isSubmitting ? null : _handleInlineNewCategory,
-                          icon: const Icon(Icons.add_rounded, size: 16),
-                          label: const Text('+ New Category'),
-                          style: TextButton.styleFrom(
-                            foregroundColor: MmColors.textBrand,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: MmSpacing.sm,
-                              vertical: MmSpacing.xxs,
-                            ),
-                            minimumSize: Size.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            textStyle: MmTypography.labelSmall,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    KeyedSubtree(
-                      key: const Key('medicine_form_category'),
-                      child: DropdownButtonFormField<int>(
-                        key: _categoryFieldKey,
-                        initialValue: effectiveCategoryId,
-                        isExpanded: true,
-                        decoration: _dropdownDecoration(
-                          hintText: categories.isEmpty
-                              ? 'Create a category first'
-                              : 'Select category',
-                          errorText: _serverFieldErrors['category_id'],
-                        ),
-                        items: [
-                          for (final cat in categories)
-                            DropdownMenuItem<int>(
-                              value: cat.id,
-                              child: Text(
-                                cat.name,
-                                style: MmTypography.bodyMedium,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                        ],
-                        onChanged: _isSubmitting
-                            ? null
-                            : (value) {
-                                setState(() {
-                                  _selectedCategoryId = value;
-                                  _clearFieldError('category_id');
-                                });
-                              },
-                        validator: (value) {
-                          if (value == null) {
-                            return 'Please select a category.';
-                          }
-                          return null;
-                        },
+                MmDropdownField<int>(
+                  fieldKey: const Key('medicine_form_category'),
+                  formFieldKey: _categoryFieldKey,
+                  label: 'Category *',
+                  labelTrailing: TextButton.icon(
+                    key: const Key('medicine_form_new_category'),
+                    onPressed:
+                        _isSubmitting ? null : _handleInlineNewCategory,
+                    icon: const Icon(Icons.add_rounded, size: 16),
+                    label: const Text('+ New Category'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: MmColors.textBrand,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: MmSpacing.sm,
+                        vertical: MmSpacing.xxs,
                       ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      textStyle: MmTypography.labelSmall,
                     ),
+                  ),
+                  hintText: categories.isEmpty
+                      ? 'Create a category first'
+                      : 'Select category',
+                  value: effectiveCategoryId,
+                  enabled: !_isSubmitting,
+                  errorText: _serverFieldErrors['category_id'],
+                  items: [
+                    for (final cat in categories)
+                      DropdownMenuItem<int>(
+                        value: cat.id,
+                        child: Text(
+                          cat.name,
+                          style: MmTypography.bodyMedium,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
                   ],
+                  onChanged: (value) {
+                    setState(() {
+                      _selectedCategoryId = value;
+                      _clearFieldError('category_id');
+                    });
+                  },
+                  validator: (value) => MmValidators.requiredSelection<int>(
+                    value,
+                    fieldName: 'a category',
+                  ),
                 ),
                 const SizedBox(height: MmSpacing.md),
 
@@ -457,35 +450,27 @@ class _MedicineFormDialogState extends State<_MedicineFormDialog> {
                 LayoutBuilder(
                   builder: (context, constraints) {
                     final stacked = constraints.maxWidth < 420;
-                    final dosageField = Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Dosage Form', style: MmTypography.labelMedium),
-                        const SizedBox(height: 6),
-                        DropdownButtonFormField<String>(
-                          key: const Key('medicine_form_dosage_form'),
-                          initialValue: _selectedDosageForm,
-                          isExpanded: true,
-                          decoration: _dropdownDecoration(),
-                          items: [
-                            for (final form in _dosageOptions)
-                              DropdownMenuItem<String>(
-                                value: form,
-                                child: Text(
-                                  form,
-                                  style: MmTypography.bodyMedium,
-                                ),
-                              ),
-                          ],
-                          onChanged: _isSubmitting
-                              ? null
-                              : (value) {
-                                  if (value != null) {
-                                    setState(() => _selectedDosageForm = value);
-                                  }
-                                },
-                        ),
+                    final dosageField = MmDropdownField<String>(
+                      fieldKey: const Key('medicine_form_dosage_form'),
+                      label: 'Dosage Form',
+                      value: _selectedDosageForm,
+                      enabled: !_isSubmitting,
+                      items: [
+                        for (final form in _dosageOptions)
+                          DropdownMenuItem<String>(
+                            value: form,
+                            child: Text(
+                              form,
+                              style: MmTypography.bodyMedium,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
                       ],
+                      onChanged: (value) {
+                        if (value != null) {
+                          setState(() => _selectedDosageForm = value);
+                        }
+                      },
                     );
 
                     final strengthField = MmInputField(
@@ -534,13 +519,11 @@ class _MedicineFormDialogState extends State<_MedicineFormDialog> {
                       ),
                       textInputAction: TextInputAction.next,
                       onChanged: (_) => _clearFieldError('selling_price'),
-                      validator: (value) {
-                        final parsed = double.tryParse(value?.trim() ?? '');
-                        if (parsed == null || parsed < 0) {
-                          return 'Enter a valid non-negative price.';
-                        }
-                        return null;
-                      },
+                      validator: (value) => MmValidators.currencyAmount(
+                        value,
+                        fieldName: 'Selling price',
+                        allowZero: true,
+                      ),
                     );
 
                     final costField = MmInputField(
@@ -555,15 +538,12 @@ class _MedicineFormDialogState extends State<_MedicineFormDialog> {
                       ),
                       textInputAction: TextInputAction.next,
                       onChanged: (_) => _clearFieldError('cost_price'),
-                      validator: (value) {
-                        final raw = value?.trim() ?? '';
-                        if (raw.isEmpty) return null;
-                        final parsed = double.tryParse(raw);
-                        if (parsed == null || parsed < 0) {
-                          return 'Enter a valid non-negative cost.';
-                        }
-                        return null;
-                      },
+                      validator: (value) => MmValidators.currencyAmount(
+                        value,
+                        fieldName: 'Cost price',
+                        allowZero: true,
+                        required: false,
+                      ),
                     );
 
                     final reorderField = MmInputField(
@@ -577,13 +557,10 @@ class _MedicineFormDialogState extends State<_MedicineFormDialog> {
                       textInputAction: TextInputAction.done,
                       onChanged: (_) => _clearFieldError('reorder_level'),
                       onFieldSubmitted: (_) => _handleSubmit(),
-                      validator: (value) {
-                        final parsed = int.tryParse(value?.trim() ?? '');
-                        if (parsed == null || parsed < 0) {
-                          return 'Enter a non-negative integer.';
-                        }
-                        return null;
-                      },
+                      validator: (value) => MmValidators.nonNegativeInt(
+                        value,
+                        fieldName: 'Reorder level',
+                      ),
                     );
 
                     if (stacked) {
@@ -621,7 +598,7 @@ class _MedicineFormDialogState extends State<_MedicineFormDialog> {
                       size: MmButtonSize.medium,
                       onPressed: _isSubmitting
                           ? null
-                          : () => Navigator.of(context).pop(false),
+                          : () => Navigator.of(context).pop(null),
                     ),
                     const SizedBox(width: MmSpacing.sm),
                     MmButton(
@@ -638,48 +615,6 @@ class _MedicineFormDialogState extends State<_MedicineFormDialog> {
               ],
             ),
           ),
-        ),
-      ),
-    );
-  }
-
-  InputDecoration _dropdownDecoration({
-    String? hintText,
-    String? errorText,
-  }) {
-    final border = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(MmRadius.md),
-      borderSide: const BorderSide(
-        color: MmColors.borderDefault,
-        width: MmElevation.strokeThin,
-      ),
-    );
-    return InputDecoration(
-      isDense: true,
-      filled: true,
-      fillColor: MmColors.bgSurface,
-      hintText: hintText,
-      hintStyle: MmTypography.bodyMedium.copyWith(color: MmColors.textMuted),
-      errorText: errorText,
-      errorStyle: MmTypography.bodySmall.copyWith(color: MmColors.textDanger),
-      contentPadding: const EdgeInsets.symmetric(
-        horizontal: MmSpacing.md,
-        vertical: MmSpacing.sm,
-      ),
-      border: border,
-      enabledBorder: border,
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(MmRadius.md),
-        borderSide: const BorderSide(
-          color: MmColors.borderBrand,
-          width: 1.5,
-        ),
-      ),
-      errorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(MmRadius.md),
-        borderSide: const BorderSide(
-          color: MmColors.borderDanger,
-          width: 1.5,
         ),
       ),
     );

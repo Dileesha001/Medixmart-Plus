@@ -4,6 +4,7 @@ import '../../config/app_theme.dart';
 import '../../models/api_exception.dart';
 import '../../models/supplier_model.dart';
 import '../../providers/supplier_provider.dart';
+import '../../utils/validators.dart';
 import '../../widgets/mm_button.dart';
 import '../../widgets/mm_input_field.dart';
 
@@ -32,9 +33,6 @@ class _SupplierFormDialog extends StatefulWidget {
 }
 
 class _SupplierFormDialogState extends State<_SupplierFormDialog> {
-  static final RegExp _phoneAllowedPattern = RegExp(r'^[+\d\s\-()]+$');
-  static final RegExp _emailPattern = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
-
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _nameController;
   late final TextEditingController _contactPersonController;
@@ -83,54 +81,23 @@ class _SupplierFormDialogState extends State<_SupplierFormDialog> {
     }
   }
 
-  String? _validateName(String? value) {
-    final trimmed = value?.trim() ?? '';
-    if (trimmed.isEmpty) {
-      return 'Supplier name is required.';
-    }
-    if (trimmed.length < 2) {
-      return 'Supplier name must be at least 2 characters.';
-    }
-    if (trimmed.length > 100) {
-      return 'Supplier name cannot exceed 100 characters.';
-    }
-    return null;
-  }
+  String? _validateName(String? value) => MmValidators.requiredText(
+        value,
+        fieldName: 'Supplier name',
+        minLength: 2,
+        maxLength: 100,
+      );
 
-  String? _validateContactPerson(String? value) {
-    final trimmed = value?.trim() ?? '';
-    if (trimmed.length > 100) {
-      return 'Contact person cannot exceed 100 characters.';
-    }
-    return null;
-  }
+  String? _validateContactPerson(String? value) =>
+      MmValidators.optionalMaxLength(
+        value,
+        fieldName: 'Contact person',
+        maxLength: 100,
+      );
 
-  String? _validatePhone(String? value) {
-    final trimmed = value?.trim() ?? '';
-    if (trimmed.isEmpty) {
-      return 'Phone number is required.';
-    }
-    if (trimmed.length > 20) {
-      return 'Phone number cannot exceed 20 characters.';
-    }
-    final digitsCount = trimmed.replaceAll(RegExp(r'\D'), '').length;
-    if (!_phoneAllowedPattern.hasMatch(trimmed) || digitsCount < 7) {
-      return 'Enter a valid phone number (at least 7 digits).';
-    }
-    return null;
-  }
+  String? _validatePhone(String? value) => MmValidators.phone(value);
 
-  String? _validateEmail(String? value) {
-    final trimmed = value?.trim() ?? '';
-    if (trimmed.isEmpty) return null;
-    if (trimmed.length > 100) {
-      return 'Email cannot exceed 100 characters.';
-    }
-    if (!_emailPattern.hasMatch(trimmed)) {
-      return 'Enter a valid email address.';
-    }
-    return null;
-  }
+  String? _validateEmail(String? value) => MmValidators.email(value);
 
   Future<void> _handleSubmit() async {
     if (_isSubmitting) return;
