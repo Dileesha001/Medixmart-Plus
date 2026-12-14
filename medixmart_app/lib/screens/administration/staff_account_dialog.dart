@@ -7,6 +7,7 @@ import '../../models/dashboard_models.dart';
 import '../../models/staff_user_model.dart';
 import '../../widgets/mm_button.dart';
 import '../../widgets/mm_input_field.dart';
+import '../../widgets/mm_pending_request_guard.dart';
 import '../../widgets/status_badge.dart';
 
 /// Callback executed when submitting the Create Staff Account dialog.
@@ -195,8 +196,11 @@ class _StaffAccountDialogState extends State<StaffAccountDialog> {
     final isEdit = widget.isEditMode;
     final staff = widget.existingStaff;
 
-    return Dialog(
-      backgroundColor: MmColors.bgSurface,
+    return MmPendingRequestGuard(
+      isPending: _isSubmitting,
+      pendingMessage: 'Saving staff account — please wait.',
+      child: Dialog(
+        backgroundColor: MmColors.bgSurface,
       insetPadding: const EdgeInsets.symmetric(
         horizontal: MmSpacing.lg,
         vertical: MmSpacing.xxl,
@@ -612,6 +616,7 @@ class _StaffAccountDialogState extends State<StaffAccountDialog> {
             ),
           ),
         ),
+      ),
       ),
     );
   }

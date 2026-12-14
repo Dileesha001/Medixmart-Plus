@@ -31,6 +31,12 @@ class ApiException implements Exception {
     'AUTH_ACCOUNT_DISABLED',
   };
 
+  /// Error codes indicating transport-level unreachability or timeout.
+  static const Set<String> connectivityErrorCodes = {
+    'NETWORK_ERROR',
+    'REQUEST_TIMEOUT',
+  };
+
   final String code;
   final String message;
   final int statusCode;
@@ -64,6 +70,10 @@ class ApiException implements Exception {
   }
 
   bool get isSessionRevoked => sessionRevokingCodes.contains(code);
+  bool get isConnectivityError =>
+      connectivityErrorCodes.contains(code) ||
+      statusCode == 0 ||
+      statusCode == 408;
   bool get isForbidden => statusCode == 403;
   bool get isDuplicate => statusCode == 409 || code == 'DUPLICATE_ENTRY';
   bool get isValidation => statusCode == 400 || code == 'VALIDATION_ERROR';

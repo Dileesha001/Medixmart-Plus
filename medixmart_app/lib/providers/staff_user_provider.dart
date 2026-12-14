@@ -40,6 +40,8 @@ class StaffUserProvider extends ChangeNotifier {
   int get disabledCount => _users.where((u) => !u.isActive).length;
 
   bool isMutatingUser(int userId) => _mutatingUserIds.contains(userId);
+  bool get hasActiveMutations =>
+      _isCreatingUser || _mutatingUserIds.isNotEmpty;
 
   StaffUserModel? findUserById(int? userId) {
     if (userId == null) return null;

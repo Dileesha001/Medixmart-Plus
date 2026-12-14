@@ -8,10 +8,14 @@ import '../../config/app_theme.dart';
 import '../../models/alert_model.dart';
 import '../../models/dashboard_models.dart';
 import '../../models/sale_model.dart';
+import '../../providers/admin_workspace_provider.dart';
 import '../../providers/alert_provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/dashboard_provider.dart';
+import '../../providers/medicine_provider.dart';
 import '../../providers/pos_provider.dart';
+import '../../providers/staff_user_provider.dart';
+import '../../providers/supplier_provider.dart';
 import '../../utils/formatters.dart';
 import '../../widgets/alert_feed_item.dart';
 import '../../widgets/brand_emblem.dart';
@@ -20,6 +24,8 @@ import '../../widgets/data_table_row.dart';
 import '../../widgets/kpi_summary_card.dart';
 import '../../widgets/mm_button.dart';
 import '../../widgets/mm_feedback_states.dart';
+import '../../widgets/mm_pending_request_guard.dart';
+import '../../widgets/mm_server_status_banner.dart';
 import '../../widgets/pos_search_bar.dart';
 import '../../widgets/sidebar_nav_item.dart';
 import '../administration/staff_security_screen.dart';
@@ -179,9 +185,85 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       );
   }
 
+  bool _readCriticalMutationPending() {
+    final pos = context.read<PosProvider?>();
+    final auth = context.read<AuthProvider?>();
+    final adminWs = context.read<AdminWorkspaceProvider?>();
+    return pos?.isSubmittingSale == true ||
+        auth?.isChangingPassword == true ||
+        adminWs?.isSavingSettings == true;
+  }
+
+  void _handleServerReconnected() {
+    if (!mounted) return;
+    _showWorkflowFeedback(context, 'Reconnected to pharmacy server.');
+    final navId = context.read<DashboardProvider>().selectedNavId;
+    switch (navId) {
+      case 'dashboard':
+        unawaited(_handleManualRefresh());
+      case 'medicines':
+        final med = context.read<MedicineProvider?>();
+        if (med != null) {
+          if (med.errorMessage != null || !med.hasLoadedOnce) {
+            unawaited(med.refresh());
+          }
+          if (med.categoriesError != null || med.categories.isEmpty) {
+            unawaited(med.loadCategories());
+          }
+        }
+      case 'suppliers':
+        final sup = context.read<SupplierProvider?>();
+        if (sup != null && (sup.errorMessage != null || !sup.hasLoadedOnce)) {
+          unawaited(sup.refresh());
+        }
+      case 'alerts':
+        final alerts = context.read<AlertProvider?>();
+        if (alerts != null &&
+            (alerts.errorMessage != null || !alerts.hasLoadedOnce)) {
+          unawaited(alerts.refresh());
+        }
+      case 'checkout':
+        final pos = context.read<PosProvider?>();
+        if (pos != null) {
+          if (pos.catalogError != null || !pos.hasLoadedCatalog) {
+            unawaited(pos.refreshCatalog());
+          }
+          if (pos.activeTab == PosWorkspaceTab.history &&
+              (pos.historyError != null || !pos.hasLoadedHistory)) {
+            unawaited(pos.refreshHistory());
+          }
+        }
+      case 'administration':
+        final authUser = context.read<AuthProvider?>()?.user;
+        if (authUser?.isAdmin == true) {
+          final staff = context.read<StaffUserProvider?>();
+          if (staff != null &&
+              (staff.errorMessage != null || !staff.hasLoadedOnce)) {
+            unawaited(staff.refresh());
+          }
+          final ws = context.read<AdminWorkspaceProvider?>();
+          if (ws != null) {
+            if (ws.settingsError != null || !ws.hasLoadedSettings) {
+              unawaited(ws.refreshSettings());
+            }
+            if (ws.auditLogsError != null || !ws.hasLoadedAuditLogs) {
+              unawaited(ws.refreshAuditLogs());
+            }
+          }
+        }
+    }
+  }
+
   void _selectNavItem(String navId) {
     final dashboard = context.read<DashboardProvider>();
     final previousNavId = dashboard.selectedNavId;
+    if (navId != previousNavId && _readCriticalMutationPending()) {
+      _showWorkflowFeedback(
+        context,
+        'Please wait for the current request to complete.',
+      );
+      return;
+    }
     if (navId != 'dashboard') {
       dashboard.stopAutoRefresh();
     } else if (previousNavId == 'alerts' || previousNavId == 'medicines') {
@@ -193,6 +275,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   void _handleNavTap(SidebarNavItemData item, {required bool closeDrawer}) {
     if (closeDrawer) {
       Navigator.of(context).maybePop();
+    }
+    final currentNavId = context.read<DashboardProvider>().selectedNavId;
+    if (item.id != currentNavId && _readCriticalMutationPending()) {
+      _showWorkflowFeedback(
+        context,
+        'Please wait for the current request to complete.',
+      );
+      return;
     }
     if (item.id == 'dashboard' ||
         item.id == 'checkout' ||
@@ -267,129 +357,151 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final authUser = authProvider?.user;
     final showAddMedicine = authUser?.isPharmacist != true;
 
+    final isCriticalPending = context.select<PosProvider?, bool>(
+          (provider) => provider?.isSubmittingSale == true,
+        ) ||
+        context.select<AuthProvider?, bool>(
+          (provider) => provider?.isChangingPassword == true,
+        ) ||
+        context.select<AdminWorkspaceProvider?, bool>(
+          (provider) => provider?.isSavingSettings == true,
+        );
+
     _syncDashboardLifecycle(
       isAuthenticated: isAuthenticated,
       isLiveMode: isLiveMode,
       selectedNavId: selectedNavId,
     );
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final showPermanentSidebar =
-            constraints.maxWidth >= _DashboardBreakpoints.desktopSidebar;
+    return MmPendingRequestGuard(
+      isPending: isCriticalPending,
+      pendingMessage: 'Please wait for the current request to complete.',
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final showPermanentSidebar =
+              constraints.maxWidth >= _DashboardBreakpoints.desktopSidebar;
 
-        final Widget mainArea;
-        if (selectedNavId == 'checkout') {
-          mainArea = PosScreen(
-            showMenuButton: !showPermanentSidebar,
-            onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-          );
-        } else if (selectedNavId == 'medicines') {
-          mainArea = MedicinesScreen(
-            showMenuButton: !showPermanentSidebar,
-            onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-            openCreateOnMount: _pendingOpenAddMedicine,
-            onCreateDialogHandled: () {
-              if (mounted && _pendingOpenAddMedicine) {
-                setState(() => _pendingOpenAddMedicine = false);
-              }
-            },
-          );
-        } else if (selectedNavId == 'suppliers') {
-          mainArea = SuppliersScreen(
-            showMenuButton: !showPermanentSidebar,
-            onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-          );
-        } else if (selectedNavId == 'alerts') {
-          mainArea = AlertsScreen(
-            showMenuButton: !showPermanentSidebar,
-            onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-          );
-        } else if (selectedNavId == 'administration') {
-          mainArea = StaffSecurityScreen(
-            showMenuButton: !showPermanentSidebar,
-            onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-          );
-        } else {
-          mainArea = _DashboardMainArea(
-            searchController: _searchController,
-            isAuthenticated: isAuthenticated,
-            showMenuButton: !showPermanentSidebar,
-            showAddMedicine: showAddMedicine,
-            onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-            onRefresh: () => unawaited(_handleManualRefresh()),
-            onRetryDashboard: () => unawaited(
-              context.read<DashboardProvider>().refresh(),
-            ),
-            onClearSearch: _handleClearSearch,
-            onNewSale: () => _openPosCheckout(tab: PosWorkspaceTab.checkout),
-            onViewAllAlerts: () => _selectNavItem('alerts'),
-            onKpiTap: (metric) {
-              if (metric == KpiMetricType.todaySales) {
-                final now =
-                    context.read<DashboardProvider>().currentDate.toLocal();
-                final today = DateTime(now.year, now.month, now.day);
-                _openPosHistoryWithFilters(dateFrom: today, dateTo: today);
-              } else if (metric == KpiMetricType.lowStock) {
-                _openAlertsWithFilter(AlertType.lowStock);
-              } else if (metric == KpiMetricType.expiring7M) {
-                _openAlertsWithFilter(AlertType.expiryWarning);
-              } else if (metric == KpiMetricType.creditDue) {
-                _openPosHistoryWithFilters(
-                  paymentStatus: context
-                      .read<DashboardProvider>()
-                      .preferredCreditDrilldownStatus,
-                );
-              }
-            },
-            onWatchlistRowTap: (_) => _selectNavItem('medicines'),
-            onReceiveBatch: () => _showWorkflowFeedback(
-              context,
-              'Receive Batches module is coming soon.',
-            ),
-            onAddMedicine: () {
-              setState(() => _pendingOpenAddMedicine = true);
-              _selectNavItem('medicines');
-            },
-          );
-        }
+          final Widget mainArea;
+          if (selectedNavId == 'checkout') {
+            mainArea = PosScreen(
+              showMenuButton: !showPermanentSidebar,
+              onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+            );
+          } else if (selectedNavId == 'medicines') {
+            mainArea = MedicinesScreen(
+              showMenuButton: !showPermanentSidebar,
+              onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+              openCreateOnMount: _pendingOpenAddMedicine,
+              onCreateDialogHandled: () {
+                if (mounted && _pendingOpenAddMedicine) {
+                  setState(() => _pendingOpenAddMedicine = false);
+                }
+              },
+            );
+          } else if (selectedNavId == 'suppliers') {
+            mainArea = SuppliersScreen(
+              showMenuButton: !showPermanentSidebar,
+              onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+            );
+          } else if (selectedNavId == 'alerts') {
+            mainArea = AlertsScreen(
+              showMenuButton: !showPermanentSidebar,
+              onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+            );
+          } else if (selectedNavId == 'administration') {
+            mainArea = StaffSecurityScreen(
+              showMenuButton: !showPermanentSidebar,
+              onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+            );
+          } else {
+            mainArea = _DashboardMainArea(
+              searchController: _searchController,
+              isAuthenticated: isAuthenticated,
+              showMenuButton: !showPermanentSidebar,
+              showAddMedicine: showAddMedicine,
+              onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+              onRefresh: () => unawaited(_handleManualRefresh()),
+              onRetryDashboard: () => unawaited(
+                context.read<DashboardProvider>().refresh(),
+              ),
+              onClearSearch: _handleClearSearch,
+              onNewSale: () => _openPosCheckout(tab: PosWorkspaceTab.checkout),
+              onViewAllAlerts: () => _selectNavItem('alerts'),
+              onKpiTap: (metric) {
+                if (metric == KpiMetricType.todaySales) {
+                  final now =
+                      context.read<DashboardProvider>().currentDate.toLocal();
+                  final today = DateTime(now.year, now.month, now.day);
+                  _openPosHistoryWithFilters(dateFrom: today, dateTo: today);
+                } else if (metric == KpiMetricType.lowStock) {
+                  _openAlertsWithFilter(AlertType.lowStock);
+                } else if (metric == KpiMetricType.expiring7M) {
+                  _openAlertsWithFilter(AlertType.expiryWarning);
+                } else if (metric == KpiMetricType.creditDue) {
+                  _openPosHistoryWithFilters(
+                    paymentStatus: context
+                        .read<DashboardProvider>()
+                        .preferredCreditDrilldownStatus,
+                  );
+                }
+              },
+              onWatchlistRowTap: (_) => _selectNavItem('medicines'),
+              onReceiveBatch: () => _showWorkflowFeedback(
+                context,
+                'Receive Batches module is coming soon.',
+              ),
+              onAddMedicine: () {
+                setState(() => _pendingOpenAddMedicine = true);
+                _selectNavItem('medicines');
+              },
+            );
+          }
 
-        return Scaffold(
-          key: _scaffoldKey,
-          backgroundColor: MmColors.bgCanvas,
-          drawer: showPermanentSidebar
-              ? null
-              : Drawer(
-                  width: 260,
-                  backgroundColor: MmColors.bgSurface,
-                  shape: const RoundedRectangleBorder(),
-                  child: SafeArea(
-                    child: _DashboardSidebar(
-                      onNavTap: (item) =>
-                          _handleNavTap(item, closeDrawer: true),
-                      onAccountTap: () =>
-                          _openAdministration(closeDrawer: true),
+          final Widget contentWithBanner = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              MmServerStatusBanner(onReconnected: _handleServerReconnected),
+              Expanded(child: mainArea),
+            ],
+          );
+
+          return Scaffold(
+            key: _scaffoldKey,
+            backgroundColor: MmColors.bgCanvas,
+            drawer: showPermanentSidebar
+                ? null
+                : Drawer(
+                    width: 260,
+                    backgroundColor: MmColors.bgSurface,
+                    shape: const RoundedRectangleBorder(),
+                    child: SafeArea(
+                      child: _DashboardSidebar(
+                        onNavTap: (item) =>
+                            _handleNavTap(item, closeDrawer: true),
+                        onAccountTap: () =>
+                            _openAdministration(closeDrawer: true),
+                      ),
                     ),
                   ),
-                ),
-          body: SafeArea(
-            child: showPermanentSidebar
-                ? Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _DashboardSidebar(
-                        onNavTap: (item) =>
-                            _handleNavTap(item, closeDrawer: false),
-                        onAccountTap: () =>
-                            _openAdministration(closeDrawer: false),
-                      ),
-                      Expanded(child: mainArea),
-                    ],
-                  )
-                : mainArea,
-          ),
-        );
-      },
+            body: SafeArea(
+              child: showPermanentSidebar
+                  ? Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _DashboardSidebar(
+                          onNavTap: (item) =>
+                              _handleNavTap(item, closeDrawer: false),
+                          onAccountTap: () =>
+                              _openAdministration(closeDrawer: false),
+                        ),
+                        Expanded(child: contentWithBanner),
+                      ],
+                    )
+                  : contentWithBanner,
+            ),
+          );
+        },
+      ),
     );
   }
 }

@@ -18,11 +18,19 @@ import '../../widgets/status_badge.dart';
 /// override across restarts, or recover back to the platform default.
 class ServerConnectionCard extends StatefulWidget {
   final bool isCompact;
+  final bool showHeader;
+  final bool framed;
+  final bool showProbingBanner;
+  final String saveButtonLabel;
   final ValueChanged<String>? onStatusFeedback;
 
   const ServerConnectionCard({
     super.key,
     this.isCompact = false,
+    this.showHeader = true,
+    this.framed = true,
+    this.showProbingBanner = false,
+    this.saveButtonLabel = 'Save Address',
     this.onStatusFeedback,
   });
 
@@ -136,22 +144,11 @@ class _ServerConnectionCardState extends State<ServerConnectionCard> {
     final lastHealth = provider?.lastHealth;
     final errorText = _localValidationError ?? provider?.validationError;
 
-    return Container(
-      key: const Key('server_connection_card'),
-      padding: EdgeInsets.all(widget.isCompact ? MmSpacing.lg : MmSpacing.xl),
-      decoration: BoxDecoration(
-        color: MmColors.bgSurface,
-        borderRadius: BorderRadius.circular(MmRadius.lg),
-        border: Border.all(
-          color: MmColors.borderDefault,
-          width: MmElevation.strokeThin,
-        ),
-        boxShadow: MmElevation.xs,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (widget.showHeader) ...[
           // Header
           Row(
             children: [
@@ -213,6 +210,7 @@ class _ServerConnectionCardState extends State<ServerConnectionCard> {
             ],
           ),
           const SizedBox(height: MmSpacing.md),
+        ],
 
           // Active API Endpoint summary box
           Container(
@@ -292,7 +290,10 @@ class _ServerConnectionCardState extends State<ServerConnectionCard> {
           ),
 
           // Live Health Probe Result Banner
-          if (lastHealth != null) ...[
+          if (isTesting && widget.showProbingBanner) ...[
+            const SizedBox(height: MmSpacing.md),
+            const _ServerProbingBanner(),
+          ] else if (lastHealth != null) ...[
             const SizedBox(height: MmSpacing.md),
             ServerHealthBanner(health: lastHealth),
           ],
@@ -306,7 +307,7 @@ class _ServerConnectionCardState extends State<ServerConnectionCard> {
               children: [
                 MmButton(
                   key: const Key('server_test_connection_button'),
-                  label: 'Test Connection',
+                  label: isTesting ? 'Checking...' : 'Test Connection',
                   leadingIconAsset: AppAssets.iconRefresh,
                   variant: MmButtonVariant.secondary,
                   size: MmButtonSize.medium,
@@ -316,7 +317,7 @@ class _ServerConnectionCardState extends State<ServerConnectionCard> {
                 const SizedBox(height: MmSpacing.sm),
                 MmButton(
                   key: const Key('server_save_address_button'),
-                  label: 'Save Address',
+                  label: widget.saveButtonLabel,
                   leadingIconAsset: AppAssets.iconCheckOnBrand,
                   variant: MmButtonVariant.primary,
                   size: MmButtonSize.medium,
@@ -330,7 +331,7 @@ class _ServerConnectionCardState extends State<ServerConnectionCard> {
                 Expanded(
                   child: MmButton(
                     key: const Key('server_test_connection_button'),
-                    label: 'Test Connection',
+                    label: isTesting ? 'Checking...' : 'Test Connection',
                     leadingIconAsset: AppAssets.iconRefresh,
                     variant: MmButtonVariant.secondary,
                     size: MmButtonSize.medium,
@@ -342,7 +343,7 @@ class _ServerConnectionCardState extends State<ServerConnectionCard> {
                 Expanded(
                   child: MmButton(
                     key: const Key('server_save_address_button'),
-                    label: 'Save Address',
+                    label: widget.saveButtonLabel,
                     leadingIconAsset: AppAssets.iconCheckOnBrand,
                     variant: MmButtonVariant.primary,
                     size: MmButtonSize.medium,
@@ -377,6 +378,78 @@ class _ServerConnectionCardState extends State<ServerConnectionCard> {
                 onPressed: isTesting ? null : _handleResetDefault,
               ),
             ],
+          ),
+        ],
+    );
+
+    if (!widget.framed) {
+      return KeyedSubtree(
+        key: const Key('server_connection_card'),
+        child: content,
+      );
+    }
+
+    return Container(
+      key: const Key('server_connection_card'),
+      padding: EdgeInsets.all(widget.isCompact ? MmSpacing.lg : MmSpacing.xl),
+      decoration: BoxDecoration(
+        color: MmColors.bgSurface,
+        borderRadius: BorderRadius.circular(MmRadius.lg),
+        border: Border.all(
+          color: MmColors.borderDefault,
+          width: MmElevation.strokeThin,
+        ),
+        boxShadow: MmElevation.xs,
+      ),
+      child: content,
+    );
+  }
+}
+
+class _ServerProbingBanner extends StatelessWidget {
+  const _ServerProbingBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('server_health_probing_banner'),
+      padding: const EdgeInsets.all(MmSpacing.md),
+      decoration: BoxDecoration(
+        color: MmColors.bgDangerSubtle,
+        borderRadius: BorderRadius.circular(MmRadius.md),
+        border: Border.all(
+          color: MmColors.borderDanger,
+          width: MmElevation.strokeThin,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Probing API health...',
+                  style: MmTypography.labelMedium.copyWith(
+                    color: MmColors.textDanger,
+                  ),
+                ),
+              ),
+              const SizedBox(width: MmSpacing.sm),
+              const StatusBadge(
+                label: 'Checking',
+                tone: StatusTone.expired,
+                showDot: false,
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Waiting for server response...',
+            style: MmTypography.bodySmall.copyWith(
+              color: MmColors.textSecondary,
+            ),
           ),
         ],
       ),

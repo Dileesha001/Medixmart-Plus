@@ -16,12 +16,18 @@ class ApiClient {
   final TokenStorage _tokenStorage;
   final String? _baseUrlOverride;
   void Function(String? message)? onSessionRevoked;
+  void Function(ApiException error)? onConnectivityFailure;
+  void Function(int statusCode)? onConnectivityDegraded;
+  void Function()? onConnectivityRestored;
 
   ApiClient({
     http.Client? httpClient,
     TokenStorage? tokenStorage,
     String? baseUrlOverride,
     this.onSessionRevoked,
+    this.onConnectivityFailure,
+    this.onConnectivityDegraded,
+    this.onConnectivityRestored,
   })  : _httpClient = httpClient ?? http.Client(),
         _tokenStorage = tokenStorage ?? const SecureTokenStorage(),
         _baseUrlOverride = baseUrlOverride;
@@ -150,25 +156,39 @@ class ApiClient {
       final headers = await _buildHeaders(requiresAuth: requiresAuth);
       response = await requestFn(headers).timeout(ApiConfig.receiveTimeout);
     } on SocketException {
-      throw const ApiException(
+      const error = ApiException(
         code: 'NETWORK_ERROR',
         message:
             'Unable to reach pharmacy server. Verify server status and LAN/Wi-Fi connection.',
         statusCode: 0,
       );
+      onConnectivityFailure?.call(error);
+      throw error;
     } on http.ClientException {
-      throw const ApiException(
+      const error = ApiException(
         code: 'NETWORK_ERROR',
         message:
             'Unable to reach pharmacy server. Verify server status and LAN/Wi-Fi connection.',
         statusCode: 0,
       );
+      onConnectivityFailure?.call(error);
+      throw error;
     } on TimeoutException {
-      throw const ApiException(
+      const error = ApiException(
         code: 'REQUEST_TIMEOUT',
         message: 'Server request timed out. Please try again.',
         statusCode: 408,
       );
+      onConnectivityFailure?.call(error);
+      throw error;
+    }
+
+    if (response.statusCode == 502 ||
+        response.statusCode == 503 ||
+        response.statusCode == 504) {
+      onConnectivityDegraded?.call(response.statusCode);
+    } else {
+      onConnectivityRestored?.call();
     }
 
     return _handleResponse(response, requiresAuth: requiresAuth);

@@ -8,6 +8,7 @@ import 'package:medixmart_app/models/api_exception.dart';
 import 'package:medixmart_app/models/user_model.dart';
 import 'package:medixmart_app/providers/auth_provider.dart';
 import 'package:medixmart_app/services/api_client.dart';
+import 'package:medixmart_app/services/auth_service.dart' hide ApiException;
 
 class _InMemoryTokenStorage implements TokenStorage {
   final Map<String, String> store;
@@ -58,6 +59,7 @@ void main() {
       expect(ex.isDuplicate, isFalse);
       expect(ex.isForbidden, isFalse);
       expect(ex.isSessionRevoked, isFalse);
+      expect(ex.isConnectivityError, isFalse);
       expect(ex.details.length, 2);
       expect(ex.fieldError('name'), 'Medicine name is required.');
       expect(
@@ -328,6 +330,162 @@ void main() {
       expect(provider.errorMessage, 'Your account has been disabled.');
       expect(storage.store.containsKey(AuthProvider.tokenStorageKey), isFalse);
       expect(provider.tokenStorage, same(storage));
+    });
+  });
+
+  group('Connectivity error classification & reachability callbacks', () {
+    test('ApiException.isConnectivityError identifies network & timeout errors',
+        () {
+      expect(
+        const ApiException(
+          code: 'NETWORK_ERROR',
+          message: 'offline',
+          statusCode: 0,
+        ).isConnectivityError,
+        isTrue,
+      );
+      expect(
+        const ApiException(
+          code: 'REQUEST_TIMEOUT',
+          message: 'timeout',
+          statusCode: 408,
+        ).isConnectivityError,
+        isTrue,
+      );
+      expect(
+        const ApiException(
+          code: 'CUSTOM',
+          message: 'timeout',
+          statusCode: 408,
+        ).isConnectivityError,
+        isTrue,
+      );
+      expect(
+        const ApiException(
+          code: 'VALIDATION_ERROR',
+          message: 'bad input',
+          statusCode: 400,
+        ).isConnectivityError,
+        isFalse,
+      );
+    });
+
+    test(
+        'ApiClient triggers onConnectivityFailure on Socket/Client/Timeout and onConnectivityRestored on non-502/503/504 responses',
+        () async {
+      var failureCount = 0;
+      var degradedStatus = 0;
+      var restoredCount = 0;
+      var mode = 'socket';
+
+      final apiClient = ApiClient(
+        httpClient: MockClient((_) async {
+          switch (mode) {
+            case 'socket':
+              throw const SocketException('Refused');
+            case 'client':
+              throw http.ClientException('Broken pipe');
+            case 'timeout':
+              throw TimeoutException('Timed out');
+            case '503':
+              return http.Response(
+                jsonEncode({
+                  'success': false,
+                  'error': {'code': 'DB_OFFLINE', 'message': 'Degraded'},
+                }),
+                503,
+              );
+            case '400':
+              return http.Response(
+                jsonEncode({
+                  'success': false,
+                  'error': {'code': 'VALIDATION_ERROR', 'message': 'Invalid'},
+                }),
+                400,
+              );
+            default:
+              return http.Response(jsonEncode({'success': true}), 200);
+          }
+        }),
+        tokenStorage: _InMemoryTokenStorage(),
+        baseUrlOverride: 'http://127.0.0.1:3000/api',
+        onConnectivityFailure: (_) => failureCount++,
+        onConnectivityDegraded: (statusCode) => degradedStatus = statusCode,
+        onConnectivityRestored: () => restoredCount++,
+      );
+
+      for (final nextMode in ['socket', 'client', 'timeout']) {
+        mode = nextMode;
+        await expectLater(apiClient.get('/medicines'), throwsA(isA<ApiException>()));
+      }
+      expect(failureCount, 3);
+      expect(restoredCount, 0);
+
+      mode = '503';
+      await expectLater(apiClient.get('/medicines'), throwsA(isA<ApiException>()));
+      expect(degradedStatus, 503);
+      expect(restoredCount, 0);
+
+      mode = '400';
+      await expectLater(apiClient.get('/medicines'), throwsA(isA<ApiException>()));
+      expect(restoredCount, 1);
+
+      mode = '200';
+      await apiClient.get('/medicines');
+      expect(restoredCount, 2);
+    });
+
+    test('AuthService triggers connectivity failure & restoration callbacks',
+        () async {
+      ApiException? capturedFailure;
+      var restoredCount = 0;
+      var fail = true;
+
+      final authService = AuthService(
+        baseUrl: 'http://127.0.0.1:3000/api',
+        client: MockClient((_) async {
+          if (fail) {
+            throw const SocketException('Server down');
+          }
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'message': 'Password updated.',
+                'token': 'new-jwt',
+                'user': {'id': 1, 'username': 'admin', 'role': 'admin'},
+              },
+            }),
+            200,
+          );
+        }),
+        onConnectivityFailure: (err) => capturedFailure = err,
+        onConnectivityRestored: () => restoredCount++,
+      );
+
+      await expectLater(
+        authService.changePassword(
+          'tok',
+          currentPassword: 'old',
+          newPassword: 'newpassword1',
+          confirmPassword: 'newpassword1',
+        ),
+        throwsA(
+          isA<ApiException>().having((e) => e.code, 'code', 'NETWORK_ERROR'),
+        ),
+      );
+      expect(capturedFailure?.isConnectivityError, isTrue);
+      expect(restoredCount, 0);
+
+      fail = false;
+      final res = await authService.changePassword(
+        'tok',
+        currentPassword: 'old',
+        newPassword: 'newpassword1',
+        confirmPassword: 'newpassword1',
+      );
+      expect(res.token, 'new-jwt');
+      expect(restoredCount, 1);
     });
   });
 }

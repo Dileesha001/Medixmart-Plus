@@ -112,10 +112,7 @@ class AuthProvider extends ChangeNotifier {
       _errorMessage = null;
       _isNetworkError = false;
     } on ApiException catch (e) {
-      final isConnectivityFailure = e.statusCode == 0 ||
-          e.statusCode == 408 ||
-          e.code == 'NETWORK_ERROR' ||
-          e.code == 'REQUEST_TIMEOUT';
+      final isConnectivityFailure = e.isConnectivityError;
       if (!isConnectivityFailure) {
         try {
           await _storage.delete(tokenStorageKey);
@@ -173,10 +170,7 @@ class AuthProvider extends ChangeNotifier {
       return true;
     } on ApiException catch (e) {
       _errorMessage = e.message;
-      _isNetworkError = e.statusCode == 0 ||
-          e.statusCode == 408 ||
-          e.code == 'NETWORK_ERROR' ||
-          e.code == 'REQUEST_TIMEOUT';
+      _isNetworkError = e.isConnectivityError;
       _status = AuthStatus.unauthenticated;
       notifyListeners();
       return false;

@@ -7,6 +7,7 @@ import '../../providers/auth_provider.dart';
 import '../../providers/server_config_provider.dart';
 import '../../widgets/brand_emblem.dart';
 import '../../widgets/mm_button.dart';
+import '../../widgets/mm_pending_request_guard.dart';
 import '../administration/server_connection_card.dart';
 
 /// Staff authentication screen for Medixmart Plus (Admin & Pharmacist).
@@ -92,6 +93,7 @@ class _LoginScreenState extends State<LoginScreen> {
     if (serverConfig != null) {
       final ok = await serverConfig.applyCustomHost(raw);
       if (!mounted || !ok) return;
+      serverConfig.reportConnectivityRestored();
       _syncedServerHost = serverConfig.customHost;
     } else {
       ApiConfig.customHost = raw;
@@ -110,6 +112,7 @@ class _LoginScreenState extends State<LoginScreen> {
     final serverConfig = context.read<ServerConfigProvider?>();
     if (serverConfig != null) {
       await serverConfig.resetToDefault();
+      serverConfig.reportConnectivityRestored();
     } else {
       ApiConfig.customHost = '';
     }
@@ -127,8 +130,11 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget build(BuildContext context) {
     final authProvider = context.watch<AuthProvider>();
 
-    return Scaffold(
-      backgroundColor: MmColors.bgCanvas,
+    return MmPendingRequestGuard(
+      isPending: authProvider.isSubmitting,
+      pendingMessage: 'Signing in — please wait.',
+      child: Scaffold(
+        backgroundColor: MmColors.bgCanvas,
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
@@ -212,6 +218,7 @@ class _LoginScreenState extends State<LoginScreen> {
             );
           },
         ),
+      ),
       ),
     );
   }

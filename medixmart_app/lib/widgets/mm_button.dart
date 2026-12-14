@@ -15,6 +15,7 @@ class MmButton extends StatelessWidget {
   final MmButtonSize size;
   final VoidCallback? onPressed;
   final bool isLoading;
+  final bool tintIcon;
 
   const MmButton({
     super.key,
@@ -24,6 +25,7 @@ class MmButton extends StatelessWidget {
     this.size = MmButtonSize.medium,
     this.onPressed,
     this.isLoading = false,
+    this.tintIcon = false,
   });
 
   Color get _backgroundColor {
@@ -149,6 +151,9 @@ class MmButton extends StatelessWidget {
                       leadingIconAsset!,
                       width: _iconSize,
                       height: _iconSize,
+                      colorFilter: tintIcon
+                          ? ColorFilter.mode(_textColor, BlendMode.srcIn)
+                          : null,
                     ),
                   ),
                   SizedBox(width: _gap),

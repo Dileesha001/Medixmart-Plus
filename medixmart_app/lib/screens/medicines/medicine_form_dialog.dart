@@ -9,6 +9,7 @@ import '../../utils/validators.dart';
 import '../../widgets/mm_button.dart';
 import '../../widgets/mm_dropdown_field.dart';
 import '../../widgets/mm_input_field.dart';
+import '../../widgets/mm_pending_request_guard.dart';
 import 'category_modal.dart';
 
 /// Standard pharmacy dosage forms offered in the Add / Edit Medicine dialog.
@@ -243,8 +244,11 @@ class _MedicineFormDialogState extends State<_MedicineFormDialog> {
         categories.any((c) => c.id == _selectedCategoryId);
     final effectiveCategoryId = hasSelectedCategory ? _selectedCategoryId : null;
 
-    return Dialog(
-      key: const Key('medicine_form_dialog'),
+    return MmPendingRequestGuard(
+      isPending: _isSubmitting,
+      pendingMessage: 'Saving medicine — please wait.',
+      child: Dialog(
+        key: const Key('medicine_form_dialog'),
       backgroundColor: MmColors.bgSurface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(MmRadius.lg),
@@ -362,7 +366,7 @@ class _MedicineFormDialogState extends State<_MedicineFormDialog> {
                     onPressed:
                         _isSubmitting ? null : _handleInlineNewCategory,
                     icon: const Icon(Icons.add_rounded, size: 16),
-                    label: const Text('+ New Category'),
+                    label: const Text('New Category'),
                     style: TextButton.styleFrom(
                       foregroundColor: MmColors.textBrand,
                       padding: const EdgeInsets.symmetric(
@@ -608,6 +612,7 @@ class _MedicineFormDialogState extends State<_MedicineFormDialog> {
                           : (_isEditing ? 'Save Changes' : 'Add Medicine'),
                       variant: MmButtonVariant.primary,
                       size: MmButtonSize.medium,
+                      isLoading: _isSubmitting,
                       onPressed: _isSubmitting ? null : _handleSubmit,
                     ),
                   ],
@@ -616,6 +621,7 @@ class _MedicineFormDialogState extends State<_MedicineFormDialog> {
             ),
           ),
         ),
+      ),
       ),
     );
   }

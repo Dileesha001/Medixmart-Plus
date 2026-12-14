@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:http/http.dart' as http;
 import '../config/api_config.dart';
 import '../models/api_exception.dart';
@@ -11,12 +12,65 @@ export '../models/api_exception.dart';
 class AuthService {
   final String? _baseUrlOverride;
   final http.Client? _client;
+  final void Function(ApiException error)? onConnectivityFailure;
+  final void Function(int statusCode)? onConnectivityDegraded;
+  final void Function()? onConnectivityRestored;
 
   const AuthService({
     String? baseUrl,
     http.Client? client,
+    this.onConnectivityFailure,
+    this.onConnectivityDegraded,
+    this.onConnectivityRestored,
   })  : _baseUrlOverride = baseUrl,
         _client = client;
+
+  Future<http.Response> _executeTransport(
+    Future<http.Response> Function() run, {
+    String timeoutMessage =
+        'Connection timed out. Verify the pharmacy server is running and reachable.',
+    int timeoutStatusCode = 0,
+  }) async {
+    final http.Response response;
+    try {
+      response = await run();
+    } on SocketException {
+      const err = ApiException(
+        code: 'NETWORK_ERROR',
+        message:
+            'Unable to reach pharmacy server. Verify server status and LAN/Wi-Fi connection.',
+        statusCode: 0,
+      );
+      onConnectivityFailure?.call(err);
+      throw err;
+    } on http.ClientException {
+      const err = ApiException(
+        code: 'NETWORK_ERROR',
+        message:
+            'Unable to reach pharmacy server. Verify server status and LAN/Wi-Fi connection.',
+        statusCode: 0,
+      );
+      onConnectivityFailure?.call(err);
+      throw err;
+    } on TimeoutException {
+      final err = ApiException(
+        code: 'REQUEST_TIMEOUT',
+        message: timeoutMessage,
+        statusCode: timeoutStatusCode,
+      );
+      onConnectivityFailure?.call(err);
+      throw err;
+    }
+
+    if (response.statusCode == 502 ||
+        response.statusCode == 503 ||
+        response.statusCode == 504) {
+      onConnectivityDegraded?.call(response.statusCode);
+    } else {
+      onConnectivityRestored?.call();
+    }
+    return response;
+  }
 
   String get baseUrl => _baseUrlOverride ?? ApiConfig.baseUrl;
 
@@ -78,24 +132,16 @@ class AuthService {
 
   Future<AuthResponse> login(String username, String password) async {
     final url = Uri.parse('$baseUrl/auth/login');
-    final http.Response response;
-    try {
-      response = await _post(
+    final response = await _executeTransport(
+      () => _post(
         url,
         headers: _headers(),
         body: jsonEncode({
           'username': username.trim(),
           'password': password,
         }),
-      );
-    } on TimeoutException {
-      throw const ApiException(
-        code: 'REQUEST_TIMEOUT',
-        message:
-            'Connection timed out. Verify the pharmacy server is running and reachable.',
-        statusCode: 0,
-      );
-    }
+      ),
+    );
 
     final body = _decodeJson(response);
 
@@ -115,19 +161,13 @@ class AuthService {
 
   Future<UserModel> getProfile(String token) async {
     final url = Uri.parse('$baseUrl/auth/me');
-    final http.Response response;
-    try {
-      response = await _get(
+    final response = await _executeTransport(
+      () => _get(
         url,
         headers: _headers(token: token),
-      );
-    } on TimeoutException {
-      throw const ApiException(
-        code: 'REQUEST_TIMEOUT',
-        message: 'Session verification timed out.',
-        statusCode: 0,
-      );
-    }
+      ),
+      timeoutMessage: 'Session verification timed out.',
+    );
 
     final body = _decodeJson(response);
 
@@ -153,9 +193,8 @@ class AuthService {
     required String confirmPassword,
   }) async {
     final url = Uri.parse('$baseUrl/auth/change-password');
-    final http.Response response;
-    try {
-      response = await _put(
+    final response = await _executeTransport(
+      () => _put(
         url,
         headers: _headers(token: token),
         body: jsonEncode({
@@ -163,21 +202,10 @@ class AuthService {
           'new_password': newPassword,
           'confirm_password': confirmPassword,
         }),
-      );
-    } on TimeoutException {
-      throw const ApiException(
-        code: 'REQUEST_TIMEOUT',
-        message: 'Server request timed out. Please try again.',
-        statusCode: 408,
-      );
-    } on http.ClientException {
-      throw const ApiException(
-        code: 'NETWORK_ERROR',
-        message:
-            'Unable to reach pharmacy server. Verify server status and LAN/Wi-Fi connection.',
-        statusCode: 0,
-      );
-    }
+      ),
+      timeoutMessage: 'Server request timed out. Please try again.',
+      timeoutStatusCode: 408,
+    );
 
     final body = _decodeJson(response);
 

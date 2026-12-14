@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
@@ -157,6 +158,114 @@ void main() {
           await provider.testConnection(candidateHost: '192.168.1.99');
       expect(offline?.isUnreachable, isTrue);
       expect(offline?.statusBadgeLabel, 'Offline');
+    });
+
+    test(
+        'tracks active reachability transitions, guards overlapping retryConnection, and isolates unsaved candidate probes',
+        () async {
+      final storage = _InMemoryStorage();
+      var healthMode = 'offline';
+      var probeCalls = 0;
+      Completer<http.Response>? pendingProbe;
+
+      final mockHealth = MockClient((request) async {
+        probeCalls++;
+        if (pendingProbe != null) {
+          return pendingProbe.future;
+        }
+        if (healthMode == 'offline') {
+          throw const SocketException('Server down');
+        }
+        if (healthMode == 'degraded') {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'status': 'degraded',
+              'database': {'connected': false},
+            }),
+            503,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'status': 'healthy',
+            'database': {'connected': true, 'database': 'medixmart_db'},
+          }),
+          200,
+        );
+      });
+
+      final service = AdminSettingsService(
+        ApiClient(tokenStorage: storage),
+        healthHttpClient: mockHealth,
+      );
+      final provider = ServerConfigProvider(storage: storage, service: service);
+
+      expect(provider.reachability, ServerReachability.online);
+      expect(provider.isServerReachable, isTrue);
+      expect(provider.hasConnectivityIssue, isFalse);
+
+      // Report failure -> transitions to unreachable
+      provider.reportConnectivityFailure(message: 'Connection refused');
+      expect(provider.reachability, ServerReachability.unreachable);
+      expect(provider.hasConnectivityIssue, isTrue);
+      expect(provider.unreachableMessage, 'Connection refused');
+      expect(provider.unreachableSince, isNotNull);
+
+      // Probing an unsaved different host must NOT clear active unreachable state
+      healthMode = 'healthy';
+      final candidateHealth =
+          await provider.testConnection(candidateHost: '192.168.1.250');
+      expect(candidateHealth?.isHealthy, isTrue);
+      expect(provider.reachability, ServerReachability.unreachable);
+
+      // retryConnection against active host -> 503 updates to degraded
+      healthMode = 'degraded';
+      final degraded = await provider.retryConnection();
+      expect(degraded?.isDegraded, isTrue);
+      expect(provider.reachability, ServerReachability.degraded);
+
+      // Overlapping retryConnection calls are ignored while probing
+      pendingProbe = Completer<http.Response>();
+      final callsBefore = probeCalls;
+      final firstFuture = provider.retryConnection();
+      final secondResult = await provider.retryConnection();
+      expect(secondResult, isNull);
+      await Future<void>.delayed(Duration.zero);
+      expect(probeCalls, callsBefore + 1);
+
+      pendingProbe.complete(
+        http.Response(
+          jsonEncode({
+            'success': true,
+            'status': 'healthy',
+            'database': {'connected': true, 'database': 'medixmart_db'},
+          }),
+          200,
+        ),
+      );
+      final recovered = await firstFuture;
+      expect(recovered?.isHealthy, isTrue);
+      expect(provider.reachability, ServerReachability.online);
+      expect(provider.hasConnectivityIssue, isFalse);
+      expect(provider.unreachableMessage, isNull);
+
+      // Direct reportConnectivityRestored clears outage state
+      provider.reportConnectivityFailure();
+      expect(provider.hasConnectivityIssue, isTrue);
+      provider.reportConnectivityRestored();
+      expect(provider.reachability, ServerReachability.online);
+      expect(provider.hasConnectivityIssue, isFalse);
+
+      // Direct reportServerDegraded switches to degraded and clears on restore
+      provider.reportServerDegraded(statusCode: 503);
+      expect(provider.reachability, ServerReachability.degraded);
+      expect(provider.hasConnectivityIssue, isTrue);
+      expect(provider.unreachableMessage, contains('503'));
+      provider.reportConnectivityRestored();
+      expect(provider.reachability, ServerReachability.online);
+      expect(provider.hasConnectivityIssue, isFalse);
     });
   });
 
