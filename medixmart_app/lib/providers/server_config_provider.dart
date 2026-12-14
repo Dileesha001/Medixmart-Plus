@@ -4,8 +4,16 @@ import '../models/admin_models.dart';
 import '../services/admin_settings_service.dart';
 import 'auth_provider.dart';
 
+/// Live connectivity state of the configured pharmacy backend server.
+enum ServerReachability {
+  online,
+  unreachable,
+  degraded,
+}
+
 /// Persists and manages the installed client's LAN pharmacy server address
-/// override (`medixmart_server_host`) plus live `/api/health` probing.
+/// override (`medixmart_server_host`), live `/api/health` probing, and global
+/// server reachability state.
 class ServerConfigProvider extends ChangeNotifier {
   static const String storageKey = 'medixmart_server_host';
 
@@ -18,7 +26,12 @@ class ServerConfigProvider extends ChangeNotifier {
   ServerHealthModel? _lastHealth;
   String? _validationError;
 
+  ServerReachability _reachability = ServerReachability.online;
+  String? _unreachableMessage;
+  DateTime? _unreachableSince;
+
   int _probeSeq = 0;
+  bool _isDisposed = false;
 
   ServerConfigProvider({
     required TokenStorage storage,
@@ -36,6 +49,84 @@ class ServerConfigProvider extends ChangeNotifier {
   ServerHealthModel? get lastHealth => _lastHealth;
   String? get validationError => _validationError;
 
+  ServerReachability get reachability => _reachability;
+  bool get isServerReachable => _reachability == ServerReachability.online;
+  bool get hasConnectivityIssue => _reachability != ServerReachability.online;
+  String? get unreachableMessage => _unreachableMessage;
+  DateTime? get unreachableSince => _unreachableSince;
+
+  void _safeNotify() {
+    if (!_isDisposed) {
+      notifyListeners();
+    }
+  }
+
+  /// Reports an API transport failure (socket error or timeout) from
+  /// [ApiClient] or [AuthService] so the shell surfaces a non-destructive
+  /// reconnection banner.
+  void reportConnectivityFailure({String? message}) {
+    final trimmed = message?.trim();
+    final nextMessage = (trimmed != null && trimmed.isNotEmpty)
+        ? trimmed
+        : 'Unable to reach server API. Verify server status or LAN Wi-Fi.';
+    final changed = _reachability != ServerReachability.unreachable ||
+        _unreachableMessage != nextMessage;
+    _reachability = ServerReachability.unreachable;
+    _unreachableMessage = nextMessage;
+    _unreachableSince ??= DateTime.now();
+    if (changed) {
+      _safeNotify();
+    }
+  }
+
+  /// Reports a gateway or database outage response (HTTP 502/503/504) from
+  /// [ApiClient] or [AuthService] so the shell surfaces the degraded banner.
+  void reportServerDegraded({int? statusCode, String? message}) {
+    final trimmed = message?.trim();
+    final nextMessage = (trimmed != null && trimmed.isNotEmpty)
+        ? trimmed
+        : 'Server returned HTTP ${statusCode ?? 503}. Service may be temporarily degraded.';
+    final changed = _reachability != ServerReachability.degraded ||
+        _unreachableMessage != nextMessage;
+    _reachability = ServerReachability.degraded;
+    _unreachableMessage = nextMessage;
+    _unreachableSince ??= DateTime.now();
+    if (changed) {
+      _safeNotify();
+    }
+  }
+
+  /// Clears any active outage banner once a non-502/503/504 HTTP response is
+  /// received from the active server.
+  void reportConnectivityRestored() {
+    if (_reachability == ServerReachability.online &&
+        _unreachableMessage == null &&
+        _unreachableSince == null) {
+      return;
+    }
+    _reachability = ServerReachability.online;
+    _unreachableMessage = null;
+    _unreachableSince = null;
+    _safeNotify();
+  }
+
+  void _syncReachabilityFromHealth(ServerHealthModel health) {
+    switch (health.probeStatus) {
+      case ServerProbeStatus.healthy:
+        _reachability = ServerReachability.online;
+        _unreachableMessage = null;
+        _unreachableSince = null;
+      case ServerProbeStatus.degraded:
+        _reachability = ServerReachability.degraded;
+        _unreachableMessage = health.message;
+        _unreachableSince ??= DateTime.now();
+      case ServerProbeStatus.unreachable:
+        _reachability = ServerReachability.unreachable;
+        _unreachableMessage = health.message;
+        _unreachableSince ??= DateTime.now();
+    }
+  }
+
   /// Restores any previously persisted custom LAN host from [TokenStorage] and
   /// synchronizes [ApiConfig.customHost].
   Future<void> loadSavedHost() async {
@@ -50,7 +141,7 @@ class ServerConfigProvider extends ChangeNotifier {
       // Keep current in-memory host if storage read fails.
     } finally {
       _isLoaded = true;
-      notifyListeners();
+      _safeNotify();
     }
   }
 
@@ -58,7 +149,7 @@ class ServerConfigProvider extends ChangeNotifier {
   String? validateHost(String rawHost) {
     final err = ApiConfig.validateHostInput(rawHost);
     _validationError = err;
-    notifyListeners();
+    _safeNotify();
     return err;
   }
 
@@ -69,26 +160,38 @@ class ServerConfigProvider extends ChangeNotifier {
     final validation = ApiConfig.validateHostInput(target);
     if (validation != null) {
       _validationError = validation;
-      notifyListeners();
+      _safeNotify();
       return null;
     }
 
+    final isActiveTarget =
+        candidateHost == null || candidateHost.trim() == _customHost;
     final seq = ++_probeSeq;
     _validationError = null;
     _isTestingConnection = true;
-    notifyListeners();
+    _safeNotify();
 
     try {
       final result = await _service.checkServerHealth(candidateHost: target);
-      if (seq != _probeSeq) return null;
+      if (seq != _probeSeq || _isDisposed) return null;
       _lastHealth = result;
+      if (isActiveTarget) {
+        _syncReachabilityFromHealth(result);
+      }
       return result;
     } finally {
-      if (seq == _probeSeq) {
+      if (seq == _probeSeq && !_isDisposed) {
         _isTestingConnection = false;
-        notifyListeners();
+        _safeNotify();
       }
     }
+  }
+
+  /// Re-probes the currently configured active server host via
+  /// `GET /api/health`, guarding against overlapping retry presses.
+  Future<ServerHealthModel?> retryConnection() async {
+    if (_isTestingConnection) return null;
+    return testConnection();
   }
 
   /// Validates, applies globally to [ApiConfig.customHost], and persists
@@ -99,7 +202,7 @@ class ServerConfigProvider extends ChangeNotifier {
     final validation = ApiConfig.validateHostInput(trimmed);
     if (validation != null) {
       _validationError = validation;
-      notifyListeners();
+      _safeNotify();
       return false;
     }
 
@@ -117,7 +220,7 @@ class ServerConfigProvider extends ChangeNotifier {
       // In-memory update still takes effect for the active session.
     }
 
-    notifyListeners();
+    _safeNotify();
     return true;
   }
 
@@ -137,13 +240,19 @@ class ServerConfigProvider extends ChangeNotifier {
       // Ignore storage cleanup errors during reset recovery.
     }
 
-    notifyListeners();
+    _safeNotify();
   }
 
   void clearHealthStatus() {
     if (_lastHealth == null && _validationError == null) return;
     _lastHealth = null;
     _validationError = null;
-    notifyListeners();
+    _safeNotify();
+  }
+
+  @override
+  void dispose() {
+    _isDisposed = true;
+    super.dispose();
   }
 }

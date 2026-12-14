@@ -88,6 +88,17 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
     required bool isAdmin,
   }) {
     if (!isAdmin && tab == AdminWorkspaceTab.auditLogs) return;
+    final currentTab = _resolveActiveTab(workspace, isAdmin: isAdmin);
+    if (tab == currentTab) return;
+
+    final isPendingMutation =
+        (context.read<AuthProvider?>()?.isChangingPassword ?? false) ||
+            (workspace?.isSavingSettings ?? false);
+    if (isPendingMutation) {
+      _showSnackBar('Please wait for the current request to complete.');
+      return;
+    }
+
     if (workspace != null) {
       workspace.setActiveTab(tab);
       if (isAdmin && tab == AdminWorkspaceTab.settings) {
@@ -590,16 +601,24 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
             Row(
               children: [
                 if (widget.showMenuButton) ...[
-                  InkWell(
-                    key: const Key('dashboard_menu_button'),
-                    onTap: widget.onOpenDrawer,
-                    borderRadius: BorderRadius.circular(MmRadius.md),
-                    child: Padding(
-                      padding: const EdgeInsets.all(MmSpacing.xs),
-                      child: SvgPicture.asset(
-                        AppAssets.iconMenu,
-                        width: 20,
-                        height: 20,
+                  Tooltip(
+                    message: 'Open navigation menu',
+                    excludeFromSemantics: true,
+                    child: Semantics(
+                      button: true,
+                      label: 'Open navigation menu',
+                      child: InkWell(
+                        key: const Key('dashboard_menu_button'),
+                        onTap: widget.onOpenDrawer,
+                        borderRadius: BorderRadius.circular(MmRadius.md),
+                        child: Padding(
+                          padding: const EdgeInsets.all(MmSpacing.xs),
+                          child: SvgPicture.asset(
+                            AppAssets.iconMenu,
+                            width: 20,
+                            height: 20,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -698,16 +717,24 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
       child: Row(
         children: [
           if (widget.showMenuButton) ...[
-            InkWell(
-              key: const Key('dashboard_menu_button'),
-              onTap: widget.onOpenDrawer,
-              borderRadius: BorderRadius.circular(MmRadius.md),
-              child: Padding(
-                padding: const EdgeInsets.all(MmSpacing.xs),
-                child: SvgPicture.asset(
-                  AppAssets.iconMenu,
-                  width: 20,
-                  height: 20,
+            Tooltip(
+              message: 'Open navigation menu',
+              excludeFromSemantics: true,
+              child: Semantics(
+                button: true,
+                label: 'Open navigation menu',
+                child: InkWell(
+                  key: const Key('dashboard_menu_button'),
+                  onTap: widget.onOpenDrawer,
+                  borderRadius: BorderRadius.circular(MmRadius.md),
+                  child: Padding(
+                    padding: const EdgeInsets.all(MmSpacing.xs),
+                    child: SvgPicture.asset(
+                      AppAssets.iconMenu,
+                      width: 20,
+                      height: 20,
+                    ),
+                  ),
                 ),
               ),
             ),

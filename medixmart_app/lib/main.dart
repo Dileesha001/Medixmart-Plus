@@ -15,6 +15,7 @@ import 'screens/auth/auth_gate.dart';
 import 'services/admin_settings_service.dart';
 import 'services/alert_service.dart';
 import 'services/api_client.dart';
+import 'services/auth_service.dart';
 import 'services/medicine_service.dart';
 import 'services/sale_service.dart';
 import 'services/staff_user_service.dart';
@@ -88,7 +89,17 @@ class _MedixmartAppState extends State<MedixmartApp> {
   void initState() {
     super.initState();
     _ownsAuthProvider = widget.authProvider == null;
-    _authProvider = widget.authProvider ?? AuthProvider();
+    _authProvider = widget.authProvider ??
+        AuthProvider(
+          authService: AuthService(
+            onConnectivityFailure: (error) => _serverConfigProvider
+                .reportConnectivityFailure(message: error.message),
+            onConnectivityDegraded: (statusCode) => _serverConfigProvider
+                .reportServerDegraded(statusCode: statusCode),
+            onConnectivityRestored: () =>
+                _serverConfigProvider.reportConnectivityRestored(),
+          ),
+        );
 
     _ownsApiClient = widget.apiClient == null;
     _apiClient = widget.apiClient ??
@@ -97,6 +108,15 @@ class _MedixmartAppState extends State<MedixmartApp> {
         );
     _apiClient.onSessionRevoked = (message) {
       _authProvider.handleSessionRevoked(message);
+    };
+    _apiClient.onConnectivityFailure = (error) {
+      _serverConfigProvider.reportConnectivityFailure(message: error.message);
+    };
+    _apiClient.onConnectivityDegraded = (statusCode) {
+      _serverConfigProvider.reportServerDegraded(statusCode: statusCode);
+    };
+    _apiClient.onConnectivityRestored = () {
+      _serverConfigProvider.reportConnectivityRestored();
     };
 
     _medicineService = MedicineService(_apiClient);

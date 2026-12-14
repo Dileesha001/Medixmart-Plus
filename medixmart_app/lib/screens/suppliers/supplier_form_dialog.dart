@@ -7,6 +7,7 @@ import '../../providers/supplier_provider.dart';
 import '../../utils/validators.dart';
 import '../../widgets/mm_button.dart';
 import '../../widgets/mm_input_field.dart';
+import '../../widgets/mm_pending_request_guard.dart';
 
 /// Opens the Add / Edit Supplier dialog and returns the saved [SupplierModel],
 /// or `null` if cancelled.
@@ -164,8 +165,11 @@ class _SupplierFormDialogState extends State<_SupplierFormDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return Dialog(
-      key: const Key('supplier_form_dialog'),
+    return MmPendingRequestGuard(
+      isPending: _isSubmitting,
+      pendingMessage: 'Saving supplier — please wait.',
+      child: Dialog(
+        key: const Key('supplier_form_dialog'),
       backgroundColor: MmColors.bgSurface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(MmRadius.lg),
@@ -434,6 +438,7 @@ class _SupplierFormDialogState extends State<_SupplierFormDialog> {
             ),
           ),
         ),
+      ),
       ),
     );
   }

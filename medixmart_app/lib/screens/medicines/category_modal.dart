@@ -7,6 +7,7 @@ import '../../providers/medicine_provider.dart';
 import '../../widgets/mm_button.dart';
 import '../../widgets/mm_feedback_states.dart';
 import '../../widgets/mm_input_field.dart';
+import '../../widgets/mm_pending_request_guard.dart';
 
 /// Opens the Medicine Categories modal.
 ///
@@ -138,8 +139,11 @@ class _CategoryModalDialogState extends State<_CategoryModalDialog> {
                 (cat.description?.toLowerCase().contains(query) ?? false);
           }).toList(growable: false);
 
-    return Dialog(
-      backgroundColor: MmColors.bgSurface,
+    return MmPendingRequestGuard(
+      isPending: _isSubmitting,
+      pendingMessage: 'Saving category — please wait.',
+      child: Dialog(
+        backgroundColor: MmColors.bgSurface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(MmRadius.lg),
         side: const BorderSide(
@@ -175,7 +179,9 @@ class _CategoryModalDialogState extends State<_CategoryModalDialog> {
                   ),
                   IconButton(
                     tooltip: 'Close',
-                    onPressed: () => Navigator.of(context).pop(),
+                    onPressed: _isSubmitting
+                        ? null
+                        : () => Navigator.of(context).pop(),
                     icon: const Icon(
                       Icons.close_rounded,
                       size: 20,
@@ -260,6 +266,7 @@ class _CategoryModalDialogState extends State<_CategoryModalDialog> {
                             label: _isSubmitting ? 'Saving...' : 'Add Category',
                             variant: MmButtonVariant.primary,
                             size: MmButtonSize.medium,
+                            isLoading: _isSubmitting,
                             onPressed: _isSubmitting ? null : _handleCreate,
                           ),
                         ),
@@ -354,6 +361,7 @@ class _CategoryModalDialogState extends State<_CategoryModalDialog> {
             ],
           ),
         ),
+      ),
       ),
     );
   }
