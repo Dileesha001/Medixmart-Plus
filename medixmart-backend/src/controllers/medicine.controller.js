@@ -6,6 +6,38 @@ const db = require('../config/db');
 const { successResponse, paginatedResponse } = require('../utils/response');
 const { ValidationError, NotFoundError } = require('../utils/errors');
 
+const MEDICINE_STOCK_SELECT = `
+      COALESCE(bs.available_stock, 0)::int AS available_stock,
+      fefo.earliest_batch_number,
+      TO_CHAR(fefo.earliest_expiry_date, 'YYYY-MM-DD') AS earliest_expiry_date,
+      COALESCE(bs.is_expired_hold, FALSE) AS is_expired_hold
+`;
+
+const MEDICINE_STOCK_JOINS = `
+    LEFT JOIN (
+      SELECT
+        b.medicine_id,
+        COALESCE(SUM(b.current_quantity) FILTER (WHERE b.expiry_date >= CURRENT_DATE), 0)::int AS available_stock,
+        BOOL_OR(b.expiry_date < CURRENT_DATE) AS is_expired_hold
+      FROM batches b
+      WHERE b.is_active = TRUE
+        AND b.current_quantity > 0
+      GROUP BY b.medicine_id
+    ) bs ON bs.medicine_id = m.id
+    LEFT JOIN LATERAL (
+      SELECT
+        b.batch_number AS earliest_batch_number,
+        b.expiry_date AS earliest_expiry_date
+      FROM batches b
+      WHERE b.medicine_id = m.id
+        AND b.is_active = TRUE
+        AND b.current_quantity > 0
+        AND b.expiry_date >= CURRENT_DATE
+      ORDER BY b.expiry_date ASC, b.id ASC
+      LIMIT 1
+    ) fefo ON TRUE
+`;
+
 /**
  * List and search medicines with category filtering and pagination.
  * GET /api/medicines
@@ -94,9 +126,11 @@ const listMedicines = async (req, res) => {
       m.reorder_level,
       m.is_active,
       m.created_at,
-      m.updated_at
+      m.updated_at,
+      ${MEDICINE_STOCK_SELECT}
     FROM medicines m
     LEFT JOIN categories c ON m.category_id = c.id
+    ${MEDICINE_STOCK_JOINS}
     ${whereClause}
     ORDER BY ${sortCol} ${sortDir}
     LIMIT $${paramIdx} OFFSET $${paramIdx + 1}
@@ -135,9 +169,11 @@ const getMedicineById = async (req, res) => {
       m.reorder_level,
       m.is_active,
       m.created_at,
-      m.updated_at
+      m.updated_at,
+      ${MEDICINE_STOCK_SELECT}
     FROM medicines m
     LEFT JOIN categories c ON m.category_id = c.id
+    ${MEDICINE_STOCK_JOINS}
     WHERE m.id = $1
   `;
 
