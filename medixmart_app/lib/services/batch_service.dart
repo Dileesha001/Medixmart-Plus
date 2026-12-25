@@ -1,3 +1,4 @@
+import '../utils/formatters.dart';
 import 'api_client.dart';
 
 class BatchService {
@@ -21,8 +22,8 @@ class BatchService {
       'initial_quantity': quantity,
       'purchase_price': purchasePrice,
       'selling_price': sellingPrice,
-      'received_date': received.toIso8601String().split('T').first,
-      'expiry_date': expiry.toIso8601String().split('T').first,
+      'received_date': MmFormatters.isoDate(received),
+      'expiry_date': MmFormatters.isoDate(expiry),
     });
     final data = response['data'];
     if (data is! Map || data['id'] is! int) {

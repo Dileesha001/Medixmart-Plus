@@ -132,7 +132,6 @@ app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/categories', categoryRoutes);
 app.use('/api/medicines', medicineRoutes);
-app.use('/api', require('./routes/receiving.routes'));
 app.use('/api/alerts', alertRoutes);
 app.use('/api/sales', saleRoutes);
 app.use('/api/jobs', jobRoutes);

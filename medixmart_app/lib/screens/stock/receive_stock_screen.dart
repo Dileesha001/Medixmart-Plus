@@ -1,3 +1,5 @@
+import '../../providers/alert_provider.dart';
+import '../../providers/pos_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -94,6 +96,7 @@ class _ReceiveStockScreenState extends State<ReceiveStockScreen> {
   }
 
   void _preview() {
+    FocusScope.of(context).unfocus();
     if (!_formKey.currentState!.validate()) return;
     showDialog<void>(
       context: context,
@@ -116,9 +119,12 @@ class _ReceiveStockScreenState extends State<ReceiveStockScreen> {
   }
 
   Future<void> _save() async {
+    FocusScope.of(context).unfocus();
     if (_saving || !_formKey.currentState!.validate()) return;
     final messages = ScaffoldMessenger.of(context);
     final medicines = context.read<MedicineProvider>();
+    final alerts = context.read<AlertProvider?>();
+    final pos = context.read<PosProvider?>();
     final dashboard = context.read<DashboardProvider?>();
     final service = BatchService(context.read<ApiClient>());
     setState(() {
@@ -160,7 +166,9 @@ class _ReceiveStockScreenState extends State<ReceiveStockScreen> {
     }
     await Future.wait([
       medicines.refresh(),
-      medicines.ensureSelectableLoaded(forceRefresh: true)
+      medicines.ensureSelectableLoaded(forceRefresh: true),
+      if (alerts != null) alerts.refreshDashboardPreview(),
+      if (pos != null && pos.hasLoadedCatalog) pos.refreshCatalog(),
     ]);
   }
 
@@ -306,17 +314,17 @@ class _ReceiveStockScreenState extends State<ReceiveStockScreen> {
               MmButton(
                 label: 'Reset',
                 variant: MmButtonVariant.secondary,
-                onPressed: _reset,
+                onPressed: _saving ? null : _reset,
               ),
               MmButton(
                 label: 'Preview receipt',
                 variant: MmButtonVariant.secondary,
-                onPressed: _preview,
+                onPressed: _saving ? null : _preview,
               ),
               MmButton(
                 label: 'Save stock',
                 isLoading: _saving,
-                onPressed: _save,
+                onPressed: _saving ? null : _save,
               ),
             ],
           ),

@@ -94,9 +94,7 @@ const listMedicines = async (req, res) => {
       m.reorder_level,
       m.is_active,
       m.created_at,
-      m.updated_at,
-      (SELECT COALESCE(SUM(b.current_quantity),0) FROM batches b
-       WHERE b.medicine_id=m.id AND b.is_active AND b.expiry_date > CURRENT_DATE) AS available_stock
+      m.updated_at
     FROM medicines m
     LEFT JOIN categories c ON m.category_id = c.id
     ${whereClause}
@@ -137,9 +135,7 @@ const getMedicineById = async (req, res) => {
       m.reorder_level,
       m.is_active,
       m.created_at,
-      m.updated_at,
-      (SELECT COALESCE(SUM(b.current_quantity),0) FROM batches b
-       WHERE b.medicine_id=m.id AND b.is_active AND b.expiry_date > CURRENT_DATE) AS available_stock
+      m.updated_at
     FROM medicines m
     LEFT JOIN categories c ON m.category_id = c.id
     WHERE m.id = $1
