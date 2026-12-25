@@ -279,7 +279,7 @@ void main() {
   });
 
   testWidgets(
-      'Clicking Suppliers in sidebar switches main content to SuppliersScreen inside persistent shell',
+      'Sidebar opens Receive Batches and Suppliers inside the dashboard shell',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1.0;
@@ -302,6 +302,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.tap(find.text('Receive Batches'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('batch_number')), findsOneWidget);
+    expect(find.text('Save stock'), findsOneWidget);
     await tester.tap(find.text('Suppliers'));
     await tester.pumpAndSettle();
 
