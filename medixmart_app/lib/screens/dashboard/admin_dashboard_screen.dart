@@ -212,6 +212,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             unawaited(med.loadCategories());
           }
         }
+      case 'receive_batches':
+        final stockMedicines = context.read<MedicineProvider?>();
+        final stockSuppliers = context.read<SupplierProvider?>();
+        unawaited(stockMedicines?.ensureSelectableLoaded(forceRefresh: true));
+        unawaited(stockSuppliers?.ensureSelectableLoaded(forceRefresh: true));
       case 'suppliers':
         final sup = context.read<SupplierProvider?>();
         if (sup != null && (sup.errorMessage != null || !sup.hasLoadedOnce)) {
@@ -267,7 +272,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     }
     if (navId != 'dashboard') {
       dashboard.stopAutoRefresh();
-    } else if (previousNavId == 'alerts' || previousNavId == 'medicines') {
+    } else if (previousNavId == 'alerts' ||
+        previousNavId == 'medicines' ||
+        previousNavId == 'receive_batches') {
       dashboard.markDirty();
     }
     dashboard.selectNavItem(navId);
