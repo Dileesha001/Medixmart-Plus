@@ -33,6 +33,7 @@ import '../alerts/alerts_screen.dart';
 import '../medicines/medicines_screen.dart';
 import '../pos/pos_screen.dart';
 import '../suppliers/suppliers_screen.dart';
+import '../stock/receive_stock_screen.dart';
 
 /// Responsive width breakpoints for the Medixmart Plus Admin Dashboard.
 abstract final class _DashboardBreakpoints {
@@ -288,6 +289,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         item.id == 'checkout' ||
         item.id == 'medicines' ||
         item.id == 'suppliers' ||
+        item.id == 'receive_batches' ||
         item.id == 'alerts') {
       _selectNavItem(item.id);
       return;
@@ -398,6 +400,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                 }
               },
             );
+          } else if (selectedNavId == 'receive_batches') {
+            mainArea = ReceiveStockScreen(
+              showMenuButton: !showPermanentSidebar,
+              onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+            );
           } else if (selectedNavId == 'suppliers') {
             mainArea = SuppliersScreen(
               showMenuButton: !showPermanentSidebar,
@@ -446,10 +453,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                 }
               },
               onWatchlistRowTap: (_) => _selectNavItem('medicines'),
-              onReceiveBatch: () => _showWorkflowFeedback(
-                context,
-                'Receive Batches module is coming soon.',
-              ),
+              onReceiveBatch: () => _selectNavItem('receive_batches'),
               onAddMedicine: () {
                 setState(() => _pendingOpenAddMedicine = true);
                 _selectNavItem('medicines');
