@@ -1,5 +1,9 @@
+import 'package:provider/provider.dart';
+import '../../providers/admin_workspace_provider.dart';
+import '../../providers/auth_provider.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:printing/printing.dart';
+import '../../services/receipt_pdf.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../../config/app_assets.dart';
 import '../../config/app_theme.dart';
@@ -49,63 +53,42 @@ class InvoiceReceiptDialog extends StatelessWidget {
     }
   }
 
-  String _buildPlainTextReceipt() {
-    final sale = detail.sale;
-    final buffer = StringBuffer()
-      ..writeln('MEDIXMART PLUS PHARMACY')
-      ..writeln('Invoice: ${sale.invoiceNumber}')
-      ..writeln('Date: ${MmFormatters.shortDateTime(sale.createdAt)}')
-      ..writeln('Cashier: ${sale.displayCashier}')
-      ..writeln('Customer: ${sale.displayCustomerWithId}')
-      ..writeln('Payment: ${sale.paymentTypeDetailLabel} (${sale.paymentStatus.label})')
-      ..writeln('----------------------------------------');
-    for (final item in detail.items) {
-      final exp = item.formattedExpiryYearMonth != null
-          ? ' Exp ${item.formattedExpiryYearMonth}'
-          : '';
-      buffer
-        ..writeln(item.displayMedicineName)
-        ..writeln(
-          '  Batch ${item.displayBatchNumber}$exp | '
-          '${item.quantity} x ${MmFormatters.currencyLkr(item.unitPrice)} = '
-          '${MmFormatters.currencyLkr(item.subtotal)}',
-        );
+  Future<void> _export(BuildContext context, {required bool print}) async {
+    try {
+      final paper = await showDialog<ReceiptPaper>(
+          context: context,
+          builder: (ctx) => SimpleDialog(
+                title: const Text('Receipt paper size'),
+                children: [
+                  for (final size in ReceiptPaper.values)
+                    SimpleDialogOption(
+                      onPressed: () => Navigator.pop(ctx, size),
+                      child: Text(size.label),
+                    )
+                ],
+              ));
+      if (paper == null || !context.mounted) return;
+      final admin = context.read<AdminWorkspaceProvider?>();
+      if (context.read<AuthProvider?>()?.user?.isAdmin == true) {
+        await admin?.ensureSettingsLoaded();
+      }
+      if (!context.mounted) return;
+      final bytes = await ReceiptPdf.build(detail,
+          paper: paper, settings: admin?.settings);
+      final filename = ReceiptPdf.filename(detail);
+      if (print) {
+        await Printing.layoutPdf(
+            name: filename, dynamicLayout: false, onLayout: (_) async => bytes);
+      } else {
+        await Printing.sharePdf(bytes: bytes, filename: filename);
+      }
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text(
+            'Could not export receipt. Reopen the sale from history and try again.'),
+      ));
     }
-    buffer
-      ..writeln('----------------------------------------')
-      ..writeln('Subtotal: ${MmFormatters.currencyLkr(sale.subtotal)}');
-    if (sale.discountAmount > 0) {
-      buffer.writeln(
-        'Discount: -${MmFormatters.currencyLkr(sale.discountAmount)}',
-      );
-    }
-    buffer
-      ..writeln('Total: ${MmFormatters.currencyLkr(sale.totalAmount)}')
-      ..writeln('Paid Now: ${MmFormatters.currencyLkr(sale.paidAmount)}');
-    if (sale.creditAmount > 0) {
-      buffer.writeln(
-        'Added to Credit: ${MmFormatters.currencyLkr(sale.creditAmount)}',
-      );
-    }
-    return buffer.toString();
-  }
-
-  Future<void> _handlePrintReceipt(BuildContext context) async {
-    await Clipboard.setData(ClipboardData(text: _buildPlainTextReceipt()));
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(
-            'Receipt ${detail.sale.invoiceNumber} copied to clipboard for printing.',
-            style: MmTypography.bodyMedium.copyWith(color: MmColors.textOnBrand),
-          ),
-          backgroundColor: MmColors.textPrimary,
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 2),
-        ),
-      );
   }
 
   @override
@@ -364,6 +347,13 @@ class InvoiceReceiptDialog extends StatelessWidget {
                       ],
                       const SizedBox(height: MmSpacing.lg),
 
+                      MmButton(
+                        key: const Key('receipt_pdf_button'),
+                        label: 'Save / Share PDF',
+                        variant: MmButtonVariant.secondary,
+                        onPressed: () => _export(context, print: false),
+                      ),
+                      const SizedBox(height: MmSpacing.sm),
                       // Footer Actions
                       Row(
                         children: [
@@ -374,7 +364,7 @@ class InvoiceReceiptDialog extends StatelessWidget {
                               leadingIconAsset: AppAssets.iconPrinter,
                               variant: MmButtonVariant.secondary,
                               size: MmButtonSize.medium,
-                              onPressed: () => _handlePrintReceipt(context),
+                              onPressed: () => _export(context, print: true),
                             ),
                           ),
                           const SizedBox(width: MmSpacing.md),
