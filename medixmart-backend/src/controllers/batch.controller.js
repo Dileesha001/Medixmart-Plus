@@ -1,0 +1,665 @@
+/**
+ * Batches Controller.
+ * Manages FEFO batch listing, 7-month expiring/return-candidate queries,
+ * single-batch inspection, and authenticated stock receipt intake.
+ *
+ * Uses existing harmonized `batches` columns and preserves database triggers
+ * (e.g. trg_check_low_stock_after_batch_change).
+ */
+const db = require('../config/db');
+const { successResponse, paginatedResponse } = require('../utils/response');
+const { ValidationError, NotFoundError } = require('../utils/errors');
+
+const MAX_INT = 2147483647;
+const MAX_MONEY = 99999999.99;
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const MONEY_PATTERN = /^\d+(\.\d{1,2})?$/;
+
+const ALLOWED_STATUSES = new Set([
+  'available',
+  'active',
+  'expiring_soon',
+  'expired',
+  'depleted',
+  'inactive',
+  'all'
+]);
+
+const BATCH_SELECT_COLUMNS = `
+  b.id,
+  b.medicine_id,
+  m.name AS medicine_name,
+  m.generic_name AS medicine_generic_name,
+  m.strength AS medicine_strength,
+  m.dosage_form AS medicine_dosage_form,
+  m.reorder_level AS medicine_reorder_level,
+  b.supplier_id,
+  s.name AS supplier_name,
+  s.phone AS supplier_phone,
+  s.email AS supplier_email,
+  b.batch_number,
+  b.initial_quantity,
+  b.current_quantity,
+  b.purchase_price,
+  b.selling_price,
+  b.received_date,
+  b.expiry_date,
+  b.is_active,
+  b.created_at,
+  b.updated_at
+`;
+
+/**
+ * Current local calendar date (YYYY-MM-DD) in Asia/Colombo (UTC+05:30).
+ * @returns {string}
+ */
+const getColomboToday = () => {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Colombo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date());
+};
+
+/**
+ * Parse and validate a positive integer ID (route param or query param).
+ * @param {any} rawValue
+ * @param {string} fieldName
+ * @returns {number}
+ */
+const parsePositiveInt = (rawValue, fieldName) => {
+  const str = String(rawValue === undefined || rawValue === null ? '' : rawValue).trim();
+  if (!/^\d+$/.test(str)) {
+    throw new ValidationError(`${fieldName} must be a valid positive integer.`, [
+      { field: fieldName, message: 'Invalid positive integer.' }
+    ]);
+  }
+  const parsed = Number(str);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > MAX_INT) {
+    throw new ValidationError(`${fieldName} must be a valid positive integer.`, [
+      { field: fieldName, message: `Must be between 1 and ${MAX_INT}.` }
+    ]);
+  }
+  return parsed;
+};
+
+/**
+ * Parse strict boolean-like query parameter ('true' | 'false').
+ * @param {any} rawValue
+ * @param {string} fieldName
+ * @param {boolean} defaultValue
+ * @returns {boolean}
+ */
+const parseBooleanQuery = (rawValue, fieldName, defaultValue) => {
+  if (rawValue === undefined) return defaultValue;
+  const normalized = String(rawValue).trim().toLowerCase();
+  if (normalized === 'true') return true;
+  if (normalized === 'false') return false;
+  throw new ValidationError(`Invalid '${fieldName}' parameter. Allowed values: true, false.`, [
+    { field: fieldName, message: "Must be 'true' or 'false'." }
+  ]);
+};
+
+/**
+ * Validate a strict calendar date string (YYYY-MM-DD).
+ * Rejects impossible calendar dates such as 2026-02-31.
+ * @param {any} rawValue
+ * @param {string} fieldName
+ * @returns {{ valid: boolean, value?: string, message?: string }}
+ */
+const validateIsoDate = (rawValue, fieldName) => {
+  if (typeof rawValue !== 'string' || rawValue.trim() === '') {
+    return { valid: false, message: `${fieldName} is required.` };
+  }
+  const trimmed = rawValue.trim();
+  if (!ISO_DATE_PATTERN.test(trimmed)) {
+    return { valid: false, message: `${fieldName} must use YYYY-MM-DD format.` };
+  }
+  const [year, month, day] = trimmed.split('-').map(Number);
+  const candidate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    candidate.getUTCFullYear() !== year ||
+    candidate.getUTCMonth() + 1 !== month ||
+    candidate.getUTCDate() !== day
+  ) {
+    return { valid: false, message: `${fieldName} is not a valid calendar date.` };
+  }
+  return { valid: true, value: trimmed };
+};
+
+/**
+ * Validate a non-negative monetary amount matching NUMERIC(10, 2).
+ * Accepts numeric values or decimal strings (matching Flutter BatchService).
+ * @param {any} rawValue
+ * @param {string} fieldName
+ * @returns {{ valid: boolean, value?: string, message?: string }}
+ */
+const validateMoney = (rawValue, fieldName) => {
+  if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') {
+    return { valid: false, message: `${fieldName} is required.` };
+  }
+  const str = String(rawValue).trim();
+  if (!MONEY_PATTERN.test(str)) {
+    return {
+      valid: false,
+      message: `${fieldName} must be a valid non-negative amount with at most 2 decimal places.`
+    };
+  }
+  const num = Number(str);
+  if (!Number.isFinite(num) || num < 0 || num > MAX_MONEY) {
+    return {
+      valid: false,
+      message: `${fieldName} must be between 0.00 and ${MAX_MONEY.toFixed(2)}.`
+    };
+  }
+  return { valid: true, value: num.toFixed(2) };
+};
+
+/**
+ * Format a PostgreSQL DATE value (string or Date object) as YYYY-MM-DD.
+ * @param {string|Date} value
+ * @returns {string}
+ */
+const toDateOnlyString = (value) => {
+  if (typeof value === 'string') {
+    return value.slice(0, 10);
+  }
+  const year = value.getFullYear();
+  const month = String(value.getMonth() + 1).padStart(2, '0');
+  const day = String(value.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+/**
+ * List batches with filtering and pagination, ordered strictly by FEFO.
+ * GET /api/batches
+ * Accessible to Admin and Pharmacist.
+ */
+const listBatches = async (req, res) => {
+  const {
+    medicine_id,
+    supplier_id,
+    status,
+    include_empty,
+    page = 1,
+    limit = 20
+  } = req.query;
+
+  const pageNum = Math.max(1, parseInt(page, 10) || 1);
+  const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+  const offset = (pageNum - 1) * limitNum;
+
+  const includeEmpty = parseBooleanQuery(include_empty, 'include_empty', false);
+  const normalizedStatus = status !== undefined ? String(status).trim().toLowerCase() : undefined;
+
+  if (normalizedStatus !== undefined && !ALLOWED_STATUSES.has(normalizedStatus)) {
+    throw new ValidationError(
+      `Invalid 'status' filter. Allowed values: ${Array.from(ALLOWED_STATUSES).join(', ')}.`,
+      [{ field: 'status', message: 'Unsupported batch status filter.' }]
+    );
+  }
+
+  const today = getColomboToday();
+  const conditions = [];
+  const params = [];
+  let paramIdx = 1;
+
+  if (medicine_id !== undefined) {
+    conditions.push(`b.medicine_id = $${paramIdx}`);
+    params.push(parsePositiveInt(medicine_id, 'medicine_id'));
+    paramIdx++;
+  }
+
+  if (supplier_id !== undefined) {
+    conditions.push(`b.supplier_id = $${paramIdx}`);
+    params.push(parsePositiveInt(supplier_id, 'supplier_id'));
+    paramIdx++;
+  }
+
+  // Apply status filter (defaults to active batches; hides empty unless include_empty=true)
+  switch (normalizedStatus) {
+    case 'available':
+    case 'active':
+      conditions.push('b.is_active = TRUE');
+      conditions.push('b.current_quantity > 0');
+      conditions.push(`b.expiry_date >= $${paramIdx}::date`);
+      params.push(today);
+      paramIdx++;
+      break;
+    case 'expiring_soon':
+      conditions.push('b.is_active = TRUE');
+      conditions.push('b.current_quantity > 0');
+      conditions.push(`b.expiry_date >= $${paramIdx}::date`);
+      conditions.push(`b.expiry_date <= ($${paramIdx}::date + INTERVAL '7 months')`);
+      params.push(today);
+      paramIdx++;
+      break;
+    case 'expired':
+      conditions.push('b.is_active = TRUE');
+      conditions.push('b.current_quantity > 0');
+      conditions.push(`b.expiry_date < $${paramIdx}::date`);
+      params.push(today);
+      paramIdx++;
+      break;
+    case 'depleted':
+      conditions.push('b.is_active = TRUE');
+      conditions.push('b.current_quantity = 0');
+      break;
+    case 'inactive':
+      conditions.push('b.is_active = FALSE');
+      break;
+    case 'all':
+      if (!includeEmpty) {
+        conditions.push('b.current_quantity > 0');
+      }
+      break;
+    default:
+      conditions.push('b.is_active = TRUE');
+      if (!includeEmpty) {
+        conditions.push('b.current_quantity > 0');
+      }
+      break;
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+  const countQuery = `
+    SELECT COUNT(*) AS total
+    FROM batches b
+    ${whereClause}
+  `;
+  const countResult = await db.query(countQuery, params);
+  const totalRecords = parseInt(countResult.rows[0].total, 10);
+
+  const todayParamIdx = paramIdx;
+  const limitParamIdx = paramIdx + 1;
+  const offsetParamIdx = paramIdx + 2;
+
+  const dataQuery = `
+    SELECT
+      ${BATCH_SELECT_COLUMNS},
+      (b.expiry_date - $${todayParamIdx}::date)::int AS days_to_expiry,
+      CASE
+        WHEN b.is_active = FALSE THEN 'inactive'
+        WHEN b.current_quantity = 0 THEN 'depleted'
+        WHEN b.expiry_date < $${todayParamIdx}::date THEN 'expired'
+        WHEN b.expiry_date <= ($${todayParamIdx}::date + INTERVAL '7 months') THEN 'expiring_soon'
+        ELSE 'valid'
+      END AS expiry_status
+    FROM batches b
+    JOIN medicines m ON b.medicine_id = m.id
+    JOIN suppliers s ON b.supplier_id = s.id
+    ${whereClause}
+    ORDER BY b.expiry_date ASC, b.id ASC
+    LIMIT $${limitParamIdx} OFFSET $${offsetParamIdx}
+  `;
+
+  const dataResult = await db.query(dataQuery, [...params, today, limitNum, offset]);
+
+  return paginatedResponse(res, dataResult.rows, {
+    page: pageNum,
+    limit: limitNum,
+    total: totalRecords
+  });
+};
+
+/**
+ * List batches approaching expiry (7-month return window by default).
+ * GET /api/batches/expiring
+ * Accessible to Admin and Pharmacist.
+ * Must be mounted BEFORE GET /api/batches/:id.
+ */
+const listExpiringBatches = async (req, res) => {
+  const {
+    months = 7,
+    supplier_id,
+    include_expired,
+    group_by
+  } = req.query;
+
+  const monthsStr = String(months).trim();
+  if (!/^\d+$/.test(monthsStr)) {
+    throw new ValidationError('months must be a positive integer between 1 and 36.', [
+      { field: 'months', message: 'Invalid months parameter.' }
+    ]);
+  }
+  const monthsAhead = parseInt(monthsStr, 10);
+  if (monthsAhead < 1 || monthsAhead > 36) {
+    throw new ValidationError('months must be between 1 and 36.', [
+      { field: 'months', message: 'Must be between 1 and 36.' }
+    ]);
+  }
+
+  const includeExpired = parseBooleanQuery(include_expired, 'include_expired', false);
+
+  const normalizedGroupBy = group_by !== undefined ? String(group_by).trim().toLowerCase() : 'none';
+  if (normalizedGroupBy !== 'none' && normalizedGroupBy !== 'supplier') {
+    throw new ValidationError("Invalid 'group_by' parameter. Allowed values: supplier.", [
+      { field: 'group_by', message: "Only 'supplier' grouping is supported." }
+    ]);
+  }
+
+  const today = getColomboToday();
+  const params = [today, monthsAhead];
+  const conditions = [
+    'b.is_active = TRUE',
+    'b.current_quantity > 0',
+    "b.expiry_date <= ($1::date + ($2::int * INTERVAL '1 month'))"
+  ];
+
+  if (!includeExpired) {
+    conditions.push('b.expiry_date >= $1::date');
+  }
+
+  if (supplier_id !== undefined) {
+    conditions.push(`b.supplier_id = $${params.length + 1}`);
+    params.push(parsePositiveInt(supplier_id, 'supplier_id'));
+  }
+
+  const dataQuery = `
+    SELECT
+      ${BATCH_SELECT_COLUMNS},
+      (b.expiry_date - $1::date)::int AS days_to_expiry,
+      CASE
+        WHEN b.expiry_date < $1::date THEN 'expired'
+        ELSE 'expiring_soon'
+      END AS expiry_status,
+      ROUND(b.current_quantity * b.purchase_price, 2) AS estimated_return_value
+    FROM batches b
+    JOIN medicines m ON b.medicine_id = m.id
+    JOIN suppliers s ON b.supplier_id = s.id
+    WHERE ${conditions.join(' AND ')}
+    ORDER BY b.expiry_date ASC, b.id ASC
+  `;
+
+  const result = await db.query(dataQuery, params);
+  const rows = result.rows;
+
+  const totalUnits = rows.reduce((sum, r) => sum + Number(r.current_quantity || 0), 0);
+  const totalReturnValue = Number(
+    rows.reduce((sum, r) => sum + Number(r.estimated_return_value || 0), 0).toFixed(2)
+  );
+
+  const meta = {
+    months: monthsAhead,
+    include_expired: includeExpired,
+    group_by: normalizedGroupBy === 'supplier' ? 'supplier' : null,
+    total_batches: rows.length,
+    total_units: totalUnits,
+    estimated_return_value: totalReturnValue.toFixed(2)
+  };
+
+  if (normalizedGroupBy === 'supplier') {
+    const groupsMap = new Map();
+    for (const row of rows) {
+      if (!groupsMap.has(row.supplier_id)) {
+        groupsMap.set(row.supplier_id, {
+          supplier_id: row.supplier_id,
+          supplier_name: row.supplier_name,
+          supplier_phone: row.supplier_phone,
+          supplier_email: row.supplier_email,
+          batch_count: 0,
+          total_units: 0,
+          estimated_return_value: 0,
+          batches: []
+        });
+      }
+      const group = groupsMap.get(row.supplier_id);
+      group.batch_count += 1;
+      group.total_units += Number(row.current_quantity || 0);
+      group.estimated_return_value = Number(
+        (group.estimated_return_value + Number(row.estimated_return_value || 0)).toFixed(2)
+      );
+      group.batches.push(row);
+    }
+
+    const grouped = Array.from(groupsMap.values())
+      .map((g) => ({
+        ...g,
+        estimated_return_value: g.estimated_return_value.toFixed(2)
+      }))
+      .sort((a, b) => a.supplier_name.localeCompare(b.supplier_name));
+
+    return successResponse(res, grouped, meta, 200);
+  }
+
+  return successResponse(res, rows, meta, 200);
+};
+
+/**
+ * Get a single batch by ID with medicine and supplier details.
+ * GET /api/batches/:id
+ * Accessible to Admin and Pharmacist.
+ */
+const getBatchById = async (req, res) => {
+  const id = parsePositiveInt(req.params.id, 'id');
+  const today = getColomboToday();
+
+  const queryText = `
+    SELECT
+      ${BATCH_SELECT_COLUMNS},
+      (b.expiry_date - $2::date)::int AS days_to_expiry,
+      CASE
+        WHEN b.is_active = FALSE THEN 'inactive'
+        WHEN b.current_quantity = 0 THEN 'depleted'
+        WHEN b.expiry_date < $2::date THEN 'expired'
+        WHEN b.expiry_date <= ($2::date + INTERVAL '7 months') THEN 'expiring_soon'
+        ELSE 'valid'
+      END AS expiry_status
+    FROM batches b
+    JOIN medicines m ON b.medicine_id = m.id
+    JOIN suppliers s ON b.supplier_id = s.id
+    WHERE b.id = $1
+  `;
+
+  const result = await db.query(queryText, [id, today]);
+
+  if (result.rows.length === 0) {
+    throw new NotFoundError(`Batch with ID '${id}' was not found.`);
+  }
+
+  return successResponse(res, result.rows[0], {}, 200);
+};
+
+/**
+ * Receive a new stock batch.
+ * POST /api/batches
+ * Accessible to Admin and Pharmacist.
+ *
+ * Returns the created batch directly in `response.data` so Flutter's
+ * BatchService.receive() can read `response.data.id`.
+ * Database trigger trg_check_low_stock_after_batch_change automatically
+ * reconciles low-stock alerts on insert.
+ */
+const createBatch = async (req, res) => {
+  const {
+    medicine_id,
+    supplier_id,
+    batch_number,
+    initial_quantity,
+    purchase_price,
+    selling_price,
+    received_date,
+    expiry_date
+  } = req.body || {};
+
+  const errors = [];
+
+  // Validate medicine_id
+  let parsedMedicineId = null;
+  if (medicine_id === undefined || medicine_id === null || !/^\d+$/.test(String(medicine_id).trim())) {
+    errors.push({ field: 'medicine_id', message: 'Valid medicine_id is required.' });
+  } else {
+    parsedMedicineId = Number(String(medicine_id).trim());
+    if (!Number.isSafeInteger(parsedMedicineId) || parsedMedicineId <= 0 || parsedMedicineId > MAX_INT) {
+      errors.push({ field: 'medicine_id', message: 'medicine_id must be a positive integer.' });
+    }
+  }
+
+  // Validate supplier_id
+  let parsedSupplierId = null;
+  if (supplier_id === undefined || supplier_id === null || !/^\d+$/.test(String(supplier_id).trim())) {
+    errors.push({ field: 'supplier_id', message: 'Valid supplier_id is required.' });
+  } else {
+    parsedSupplierId = Number(String(supplier_id).trim());
+    if (!Number.isSafeInteger(parsedSupplierId) || parsedSupplierId <= 0 || parsedSupplierId > MAX_INT) {
+      errors.push({ field: 'supplier_id', message: 'supplier_id must be a positive integer.' });
+    }
+  }
+
+  // Validate batch_number
+  const cleanBatchNumber = typeof batch_number === 'string' ? batch_number.trim() : '';
+  if (cleanBatchNumber === '') {
+    errors.push({ field: 'batch_number', message: 'Batch number is required.' });
+  } else if (cleanBatchNumber.length > 50) {
+    errors.push({ field: 'batch_number', message: 'Batch number cannot exceed 50 characters.' });
+  }
+
+  // Validate initial_quantity
+  let parsedQuantity = null;
+  if (
+    initial_quantity === undefined ||
+    initial_quantity === null ||
+    !/^-?\d+$/.test(String(initial_quantity).trim())
+  ) {
+    errors.push({ field: 'initial_quantity', message: 'Quantity must be a positive integer.' });
+  } else {
+    parsedQuantity = Number(String(initial_quantity).trim());
+    if (!Number.isSafeInteger(parsedQuantity) || parsedQuantity <= 0 || parsedQuantity > MAX_INT) {
+      errors.push({ field: 'initial_quantity', message: 'Quantity must be greater than zero.' });
+    }
+  }
+
+  // Validate purchase_price and selling_price
+  const purchaseCheck = validateMoney(purchase_price, 'Purchase price');
+  if (!purchaseCheck.valid) {
+    errors.push({ field: 'purchase_price', message: purchaseCheck.message });
+  }
+
+  const sellingCheck = validateMoney(selling_price, 'Selling price');
+  if (!sellingCheck.valid) {
+    errors.push({ field: 'selling_price', message: sellingCheck.message });
+  }
+
+  // Validate received_date and expiry_date (Asia/Colombo calendar date rules)
+  const today = getColomboToday();
+
+  const receivedCheck = validateIsoDate(received_date, 'Received date');
+  if (!receivedCheck.valid) {
+    errors.push({ field: 'received_date', message: receivedCheck.message });
+  } else if (receivedCheck.value > today) {
+    errors.push({ field: 'received_date', message: 'Received date cannot be in the future.' });
+  }
+
+  const expiryCheck = validateIsoDate(expiry_date, 'Expiry date');
+  if (!expiryCheck.valid) {
+    errors.push({ field: 'expiry_date', message: expiryCheck.message });
+  } else if (expiryCheck.value <= today) {
+    errors.push({ field: 'expiry_date', message: 'Expiry date must be a future date.' });
+  } else if (receivedCheck.valid && expiryCheck.value <= receivedCheck.value) {
+    errors.push({ field: 'expiry_date', message: 'Expiry date must be after received date.' });
+  }
+
+  if (errors.length > 0) {
+    throw new ValidationError('Invalid batch details provided.', errors);
+  }
+
+  // Verify referenced medicine exists and is active
+  const medRes = await db.query(
+    'SELECT id, name, is_active FROM medicines WHERE id = $1',
+    [parsedMedicineId]
+  );
+  if (medRes.rows.length === 0) {
+    throw new ValidationError(`Medicine with ID '${parsedMedicineId}' does not exist.`, [
+      { field: 'medicine_id', message: 'Medicine not found.' }
+    ]);
+  }
+  if (!medRes.rows[0].is_active) {
+    throw new ValidationError(`Medicine '${medRes.rows[0].name}' is inactive and cannot receive new stock.`, [
+      { field: 'medicine_id', message: 'Cannot receive stock for an inactive medicine.' }
+    ]);
+  }
+
+  // Verify referenced supplier exists and is active
+  const supRes = await db.query(
+    'SELECT id, name, is_active FROM suppliers WHERE id = $1',
+    [parsedSupplierId]
+  );
+  if (supRes.rows.length === 0) {
+    throw new ValidationError(`Supplier with ID '${parsedSupplierId}' does not exist.`, [
+      { field: 'supplier_id', message: 'Supplier not found.' }
+    ]);
+  }
+  if (!supRes.rows[0].is_active) {
+    throw new ValidationError(`Supplier '${supRes.rows[0].name}' is inactive and cannot be used for new stock.`, [
+      { field: 'supplier_id', message: 'Cannot receive stock from an inactive supplier.' }
+    ]);
+  }
+
+  // Insert batch; current_quantity initializes to initial_quantity.
+  // Unique constraint uq_medicine_batch (medicine_id, batch_number) is mapped
+  // by global error middleware to 409 DUPLICATE_ENTRY.
+  const insertQuery = `
+    INSERT INTO batches (
+      medicine_id,
+      supplier_id,
+      batch_number,
+      initial_quantity,
+      current_quantity,
+      purchase_price,
+      selling_price,
+      received_date,
+      expiry_date,
+      is_active
+    )
+    VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, TRUE)
+    RETURNING
+      id,
+      medicine_id,
+      supplier_id,
+      batch_number,
+      initial_quantity,
+      current_quantity,
+      purchase_price,
+      selling_price,
+      received_date,
+      expiry_date,
+      is_active,
+      created_at,
+      updated_at
+  `;
+
+  const values = [
+    parsedMedicineId,
+    parsedSupplierId,
+    cleanBatchNumber,
+    parsedQuantity,
+    purchaseCheck.value,
+    sellingCheck.value,
+    receivedCheck.value,
+    expiryCheck.value
+  ];
+
+  const insertResult = await db.query(insertQuery, values);
+  const created = insertResult.rows[0];
+
+  // Return batch directly in data so Flutter reads response.data.id
+  return successResponse(
+    res,
+    {
+      ...created,
+      received_date: toDateOnlyString(created.received_date),
+      expiry_date: toDateOnlyString(created.expiry_date)
+    },
+    {},
+    201
+  );
+};
+
+module.exports = {
+  listBatches,
+  listExpiringBatches,
+  getBatchById,
+  createBatch
+};
