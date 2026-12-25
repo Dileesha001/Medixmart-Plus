@@ -109,10 +109,10 @@ class PosProvider extends ChangeNotifier {
       );
 
   double get discountAmount => _discountAmount;
-  double get effectiveDiscount =>
-      _round(_discountAmount.clamp(0.0, subtotal));
+  double get effectiveDiscount => _round(_discountAmount.clamp(0.0, subtotal));
 
-  double get totalDue => _round((subtotal - effectiveDiscount).clamp(0.0, double.infinity));
+  double get totalDue =>
+      _round((subtotal - effectiveDiscount).clamp(0.0, double.infinity));
 
   SalePaymentType get paymentType => _paymentType;
   PosCustomerSelection? get selectedCustomer => _selectedCustomer;
@@ -337,7 +337,19 @@ class PosProvider extends ChangeNotifier {
   }
 
   // --- Cart Operations ---
+  bool _canAdd(MedicineModel medicine) {
+    final stock = medicine.availableStock;
+    if (stock == null || quantityInCart(medicine.id) < stock) return true;
+    _checkoutError = ApiException(
+        code: 'INSUFFICIENT_STOCK',
+        message: 'Only $stock units available for ${medicine.name}.',
+        statusCode: 400);
+    _safeNotify();
+    return false;
+  }
+
   void addMedicine(MedicineModel medicine) {
+    if (!_canAdd(medicine)) return;
     if (medicine.isExpiredHold || !medicine.isActive) return;
     _checkoutError = null;
 
@@ -345,7 +357,8 @@ class PosProvider extends ChangeNotifier {
         _cartItems.indexWhere((item) => item.medicine.id == medicine.id);
     if (existingIdx >= 0) {
       final current = _cartItems[existingIdx];
-      _cartItems[existingIdx] = current.copyWith(quantity: current.quantity + 1);
+      _cartItems[existingIdx] =
+          current.copyWith(quantity: current.quantity + 1);
     } else {
       _cartItems.add(PosCartItem(medicine: medicine, quantity: 1));
     }
@@ -355,6 +368,7 @@ class PosProvider extends ChangeNotifier {
   void incrementItem(int medicineId) {
     final idx = _cartItems.indexWhere((item) => item.medicine.id == medicineId);
     if (idx < 0) return;
+    if (!_canAdd(_cartItems[idx].medicine)) return;
     _checkoutError = null;
     _cartItems[idx] = _cartItems[idx].copyWith(
       quantity: _cartItems[idx].quantity + 1,
@@ -468,7 +482,8 @@ class PosProvider extends ChangeNotifier {
     if (_cartItems.isEmpty) {
       const err = ApiException(
         code: 'EMPTY_CART',
-        message: 'Add at least one medicine to the bill before completing a sale.',
+        message:
+            'Add at least one medicine to the bill before completing a sale.',
         statusCode: 400,
       );
       _checkoutError = err;
