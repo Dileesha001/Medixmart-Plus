@@ -1,0 +1,1 @@
+{"name":"medixmart-stock-import","private":true,"scripts":{"test":"node --test import.test.js","preview":"node import.js example.csv"},"dependencies":{"csv-parse":"6.2.1"}}

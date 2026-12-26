@@ -1,0 +1,3 @@
+category,medicine_name,strength,dosage_form,supplier_name,supplier_phone,batch_number,initial_quantity,purchase_price,selling_price,received_date,expiry_date
+Demo,Training Tablets,500 mg,Tablet,"Sample, Distributors",0110000000,TRAIN-A,10,14.00,20.00,2025-01-01,2098-01-01
+Demo,Training Tablets,500 mg,Tablet,"Sample, Distributors",0110000000,TRAIN-B,20,14.00,20.00,2025-01-01,2099-01-01
