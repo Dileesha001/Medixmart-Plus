@@ -8,6 +8,7 @@ import '../../providers/server_config_provider.dart';
 import '../../widgets/brand_emblem.dart';
 import '../../widgets/mm_button.dart';
 import '../../widgets/mm_pending_request_guard.dart';
+import '../../widgets/mm_shortcut_widgets.dart';
 import '../administration/server_connection_card.dart';
 
 /// Staff authentication screen for Medixmart Plus (Admin & Pharmacist).
@@ -232,8 +233,10 @@ class _LoginScreenState extends State<LoginScreen> {
 
     return Padding(
       padding: EdgeInsets.all(showCompactBrand ? MmSpacing.xxl : 40),
-      child: Form(
-        key: _formKey,
+      child: MmFormShortcutWrapper(
+        onSubmit: isSubmitting ? null : _handleSubmit,
+        child: Form(
+          key: _formKey,
         child: AutofillGroup(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -384,6 +387,16 @@ class _LoginScreenState extends State<LoginScreen> {
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(MmRadius.md),
                     ),
+                  ).copyWith(
+                    side: WidgetStateProperty.resolveWith((states) {
+                      if (states.contains(WidgetState.focused)) {
+                        return const BorderSide(
+                          color: MmColors.textPrimary,
+                          width: MmElevation.strokeThick,
+                        );
+                      }
+                      return BorderSide.none;
+                    }),
                   ),
                   child: isSubmitting
                       ? Row(
@@ -636,6 +649,7 @@ class _LoginScreenState extends State<LoginScreen> {
             ],
           ),
         ),
+      ),
       ),
     );
   }

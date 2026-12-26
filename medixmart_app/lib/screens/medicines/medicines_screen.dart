@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -9,6 +10,7 @@ import '../../models/medicine_model.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/medicine_provider.dart';
 import '../../utils/formatters.dart';
+import '../../utils/keyboard_shortcuts.dart';
 import '../../widgets/mm_button.dart';
 import '../../widgets/mm_feedback_states.dart';
 import '../../widgets/pos_search_bar.dart';
@@ -101,6 +103,8 @@ class MedicinesScreen extends StatefulWidget {
 
 class _MedicinesScreenState extends State<MedicinesScreen> {
   late final TextEditingController _searchController;
+  final FocusNode _searchFocusNode = FocusNode();
+  VoidCallback? _unregisterShortcuts;
 
   @override
   void initState() {
@@ -118,6 +122,18 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _unregisterShortcuts?.call();
+    _unregisterShortcuts = MmShortcutScope.maybeOf(context)?.register(
+      MmWorkspaceShortcutRegistration(
+        resolveSearchFocusNode: () => _searchFocusNode,
+        onRefresh: () => unawaited(context.read<MedicineProvider>().refresh()),
+      ),
+    );
+  }
+
+  @override
   void didUpdateWidget(covariant MedicinesScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.openCreateOnMount && !oldWidget.openCreateOnMount) {
@@ -131,7 +147,9 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
 
   @override
   void dispose() {
+    _unregisterShortcuts?.call();
     _searchController.dispose();
+    _searchFocusNode.dispose();
     super.dispose();
   }
 
@@ -249,8 +267,10 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
         final areaWidth = constraints.maxWidth;
         final isCompact = areaWidth < _MedicinesBreakpoints.compactPadding;
         final horizontalPadding = isCompact ? MmSpacing.lg : MmSpacing.xxxl;
-        final singleRowHeader =
-            areaWidth >= _MedicinesBreakpoints.headerSingleRow;
+        final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final singleRowHeader = areaWidth >=
+            _MedicinesBreakpoints.headerSingleRow *
+                (textScale > 1.0 ? textScale : 1.0);
         final bodyContentWidth =
             math.max(0.0, areaWidth - (horizontalPadding * 2));
 
@@ -427,12 +447,14 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
             children: [
               Flexible(
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 320),
+                  constraints: const BoxConstraints(maxWidth: 348),
                   child: PosSearchBar(
                     key: const Key('medicines_search_bar'),
                     width: double.infinity,
                     placeholder: 'Search name, generic, or brand...',
                     controller: _searchController,
+                    focusNode: _searchFocusNode,
+                    showShortcutHint: !widget.showMenuButton,
                     onChanged: provider.setSearchQuery,
                   ),
                 ),
@@ -465,6 +487,8 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
           width: double.infinity,
           placeholder: 'Search name, generic, or brand...',
           controller: _searchController,
+          focusNode: _searchFocusNode,
+          showShortcutHint: !widget.showMenuButton,
           onChanged: provider.setSearchQuery,
         ),
         const SizedBox(height: MmSpacing.md),

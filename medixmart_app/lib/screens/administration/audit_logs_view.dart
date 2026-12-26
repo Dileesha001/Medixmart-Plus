@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../config/app_theme.dart';
 import '../../models/admin_models.dart';
 import '../../models/dashboard_models.dart';
 import '../../providers/admin_workspace_provider.dart';
+import '../../utils/keyboard_shortcuts.dart';
 import '../../widgets/mm_feedback_states.dart';
 import '../../widgets/pos_search_bar.dart';
 import '../../widgets/status_badge.dart';
@@ -24,6 +26,8 @@ class AuditLogsView extends StatefulWidget {
 
 class _AuditLogsViewState extends State<AuditLogsView> {
   final _searchController = TextEditingController();
+  final _searchFocusNode = FocusNode();
+  VoidCallback? _unregisterShortcuts;
   bool _loadQueued = false;
 
   static const List<({String code, String label})> _filterOptions = [
@@ -44,6 +48,15 @@ class _AuditLogsViewState extends State<AuditLogsView> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _scheduleLoad();
+    _unregisterShortcuts?.call();
+    _unregisterShortcuts = MmShortcutScope.maybeOf(context)?.register(
+      MmWorkspaceShortcutRegistration(
+        resolveSearchFocusNode: () => _searchFocusNode,
+        onRefresh: () => unawaited(
+          context.read<AdminWorkspaceProvider?>()?.refreshAuditLogs(),
+        ),
+      ),
+    );
   }
 
   void _scheduleLoad() {
@@ -64,7 +77,9 @@ class _AuditLogsViewState extends State<AuditLogsView> {
 
   @override
   void dispose() {
+    _unregisterShortcuts?.call();
     _searchController.dispose();
+    _searchFocusNode.dispose();
     super.dispose();
   }
 
@@ -108,6 +123,8 @@ class _AuditLogsViewState extends State<AuditLogsView> {
             placeholder: 'Search audit events...',
             width: null,
             controller: _searchController,
+            focusNode: _searchFocusNode,
+            showShortcutHint: widget.areaWidth >= 900,
             onChanged: provider.setAuditSearchQuery,
           ),
           const SizedBox(height: MmSpacing.md),
@@ -236,6 +253,8 @@ class _AuditLogsViewState extends State<AuditLogsView> {
                 placeholder: 'Search by actor, target, or event details...',
                 width: null,
                 controller: _searchController,
+                focusNode: _searchFocusNode,
+                showShortcutHint: widget.areaWidth >= 900,
                 onChanged: provider.setAuditSearchQuery,
               );
               final filters = Wrap(

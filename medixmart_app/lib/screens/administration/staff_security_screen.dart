@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
@@ -11,6 +12,7 @@ import '../../providers/admin_workspace_provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/staff_user_provider.dart';
 import '../../utils/formatters.dart';
+import '../../utils/keyboard_shortcuts.dart';
 import '../../widgets/kpi_summary_card.dart';
 import '../../widgets/mm_button.dart';
 import '../../widgets/mm_feedback_states.dart';
@@ -58,6 +60,8 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
   final _newPwdController = TextEditingController();
   final _confirmPwdController = TextEditingController();
   final _searchController = TextEditingController();
+  final _searchFocusNode = FocusNode();
+  VoidCallback? _unregisterShortcuts;
 
   bool _obscureCurrent = true;
   bool _obscureNew = true;
@@ -136,6 +140,7 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _scheduleStaffLoad();
+    _registerWorkspaceShortcuts();
   }
 
   void _scheduleStaffLoad() {
@@ -166,11 +171,51 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
 
   @override
   void dispose() {
+    _unregisterShortcuts?.call();
     _currentPwdController.dispose();
     _newPwdController.dispose();
     _confirmPwdController.dispose();
     _searchController.dispose();
+    _searchFocusNode.dispose();
     super.dispose();
+  }
+
+  void _registerWorkspaceShortcuts() {
+    _unregisterShortcuts?.call();
+    _unregisterShortcuts = MmShortcutScope.maybeOf(context)?.register(
+      MmWorkspaceShortcutRegistration(
+        resolveSearchFocusNode: () {
+          final isAdmin = context.read<AuthProvider?>()?.user?.isAdmin ?? false;
+          final ws = context.read<AdminWorkspaceProvider?>();
+          final tab = _resolveActiveTab(ws, isAdmin: isAdmin);
+          if (isAdmin && tab == AdminWorkspaceTab.staffAndSecurity) {
+            return _searchFocusNode;
+          }
+          return null;
+        },
+        onRefresh: () {
+          final isAdmin = context.read<AuthProvider?>()?.user?.isAdmin ?? false;
+          if (!isAdmin) return;
+          final ws = context.read<AdminWorkspaceProvider?>();
+          final tab = _resolveActiveTab(ws, isAdmin: isAdmin);
+          if (tab == AdminWorkspaceTab.staffAndSecurity) {
+            unawaited(context.read<StaffUserProvider?>()?.refresh());
+          } else if (tab == AdminWorkspaceTab.settings) {
+            unawaited(ws?.refreshSettings());
+          } else if (tab == AdminWorkspaceTab.auditLogs) {
+            unawaited(ws?.refreshAuditLogs());
+          }
+        },
+        onSubmit: () {
+          final isAdmin = context.read<AuthProvider?>()?.user?.isAdmin ?? false;
+          final ws = context.read<AdminWorkspaceProvider?>();
+          final tab = _resolveActiveTab(ws, isAdmin: isAdmin);
+          if (tab == AdminWorkspaceTab.staffAndSecurity) {
+            unawaited(_handleChangePassword());
+          }
+        },
+      ),
+    );
   }
 
   void _showSnackBar(String message, {bool isError = false}) {
@@ -1310,6 +1355,8 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
             placeholder: 'Search staff username...',
             width: null,
             controller: _searchController,
+            focusNode: _searchFocusNode,
+            showShortcutHint: !widget.showMenuButton,
             onChanged: staffProvider.setSearchQuery,
           ),
           const SizedBox(height: MmSpacing.sm),
@@ -1400,6 +1447,8 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
                         placeholder: 'Search staff by username...',
                         width: null,
                         controller: _searchController,
+                        focusNode: _searchFocusNode,
+                        showShortcutHint: !widget.showMenuButton,
                         onChanged: staffProvider.setSearchQuery,
                       ),
                     ),
@@ -1416,6 +1465,8 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
                     placeholder: 'Search staff by username...',
                     width: null,
                     controller: _searchController,
+                    focusNode: _searchFocusNode,
+                    showShortcutHint: !widget.showMenuButton,
                     onChanged: staffProvider.setSearchQuery,
                   ),
                   const SizedBox(height: MmSpacing.sm),

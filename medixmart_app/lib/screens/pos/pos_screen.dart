@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -9,6 +10,7 @@ import '../../models/dashboard_models.dart';
 import '../../models/sale_model.dart';
 import '../../providers/pos_provider.dart';
 import '../../utils/formatters.dart';
+import '../../utils/keyboard_shortcuts.dart';
 import '../../widgets/mm_button.dart';
 import '../../widgets/mm_feedback_states.dart';
 import '../../widgets/pos_medicine_card.dart';
@@ -44,6 +46,10 @@ class PosScreen extends StatefulWidget {
 
 class _PosScreenState extends State<PosScreen> {
   late final TextEditingController _catalogSearchController;
+  final FocusNode _catalogSearchFocusNode = FocusNode();
+  final FocusNode _historySearchFocusNode = FocusNode();
+  bool _isDesktopLayout = false;
+  VoidCallback? _unregisterShortcuts;
 
   static const List<String> _weekdayNames = [
     'Mon',
@@ -68,8 +74,63 @@ class _PosScreenState extends State<PosScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _unregisterShortcuts?.call();
+    _unregisterShortcuts = MmShortcutScope.maybeOf(context)?.register(
+      MmWorkspaceShortcutRegistration(
+        resolveSearchFocusNode: () {
+          final provider = context.read<PosProvider>();
+          if (_isDesktopLayout) {
+            return provider.activeTab == PosWorkspaceTab.history
+                ? _historySearchFocusNode
+                : _catalogSearchFocusNode;
+          }
+          switch (provider.mobileTab) {
+            case PosMobileTab.catalog:
+              return _catalogSearchFocusNode;
+            case PosMobileTab.history:
+              return _historySearchFocusNode;
+            case PosMobileTab.cart:
+              return null;
+          }
+        },
+        onRefresh: () {
+          final provider = context.read<PosProvider>();
+          if (provider.activeTab == PosWorkspaceTab.history) {
+            unawaited(provider.refreshHistory());
+          } else {
+            unawaited(provider.refreshCatalog());
+          }
+        },
+        onTogglePosTab: () {
+          final provider = context.read<PosProvider>();
+          final next = provider.activeTab == PosWorkspaceTab.checkout
+              ? PosWorkspaceTab.history
+              : PosWorkspaceTab.checkout;
+          provider.setActiveTab(next);
+        },
+        onSubmit: () {
+          final provider = context.read<PosProvider>();
+          final isCheckoutVisible = _isDesktopLayout
+              ? provider.activeTab == PosWorkspaceTab.checkout
+              : provider.mobileTab == PosMobileTab.cart;
+          if (isCheckoutVisible &&
+              !provider.isCartEmpty &&
+              !provider.isSubmittingSale) {
+            unawaited(_handleCompleteSale());
+          }
+        },
+      ),
+    );
+  }
+
+  @override
   void dispose() {
+    _unregisterShortcuts?.call();
     _catalogSearchController.dispose();
+    _catalogSearchFocusNode.dispose();
+    _historySearchFocusNode.dispose();
     super.dispose();
   }
 
@@ -158,6 +219,7 @@ class _PosScreenState extends State<PosScreen> {
       builder: (context, constraints) {
         final areaWidth = constraints.maxWidth;
         final isDesktop = areaWidth >= _PosBreakpoints.desktopSplit;
+        _isDesktopLayout = isDesktop;
 
         if (!isDesktop) {
           return _buildMobileLayout(provider, areaWidth);
@@ -187,6 +249,8 @@ class _PosScreenState extends State<PosScreen> {
                     : PosSalesHistoryView(
                         provider: provider,
                         contentWidth: bodyContentWidth,
+                        searchFocusNode: _historySearchFocusNode,
+                        showShortcutHint: !widget.showMenuButton,
                         onViewReceipt: _handleViewHistoricalReceipt,
                         onNewSale: () =>
                             provider.setActiveTab(PosWorkspaceTab.checkout),
@@ -221,43 +285,45 @@ class _PosScreenState extends State<PosScreen> {
           ),
         ),
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: MmSpacing.md,
+        runSpacing: MmSpacing.sm,
         children: [
-          Flexible(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (widget.showMenuButton) ...[
-                  _MenuButton(onPressed: widget.onOpenDrawer),
-                  const SizedBox(width: MmSpacing.md),
-                ],
-                Text(
-                  isCheckout ? 'POS Checkout' : 'Sales History',
-                  style: MmTypography.headingH2,
-                ),
-                const SizedBox(width: MmSpacing.lg),
-                _DesktopModeSwitcher(
-                  activeTab: provider.activeTab,
-                  onSelect: provider.setActiveTab,
-                ),
-                if (isCheckout) ...[
-                  const SizedBox(width: MmSpacing.lg),
-                  Flexible(
-                    child: Text(
-                      _formattedToday(),
-                      style: MmTypography.bodySmall.copyWith(
-                        color: MmColors.textMuted,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: MmSpacing.lg,
+            runSpacing: MmSpacing.xs,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (widget.showMenuButton) ...[
+                    _MenuButton(onPressed: widget.onOpenDrawer),
+                    const SizedBox(width: MmSpacing.md),
+                  ],
+                  Text(
+                    isCheckout ? 'POS Checkout' : 'Sales History',
+                    style: MmTypography.headingH2,
                   ),
                 ],
-              ],
-            ),
+              ),
+              _DesktopModeSwitcher(
+                activeTab: provider.activeTab,
+                onSelect: provider.setActiveTab,
+              ),
+              if (isCheckout)
+                Text(
+                  _formattedToday(),
+                  style: MmTypography.bodySmall.copyWith(
+                    color: MmColors.textMuted,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+            ],
           ),
-          const SizedBox(width: MmSpacing.md),
           if (isCheckout)
             MmButton(
               key: const Key('pos_header_history_button'),
@@ -268,8 +334,9 @@ class _PosScreenState extends State<PosScreen> {
               onPressed: () => provider.setActiveTab(PosWorkspaceTab.history),
             )
           else
-            Row(
-              mainAxisSize: MainAxisSize.min,
+            Wrap(
+              spacing: MmSpacing.md,
+              runSpacing: MmSpacing.xs,
               children: [
                 MmButton(
                   key: const Key('sales_history_refresh_button'),
@@ -280,7 +347,6 @@ class _PosScreenState extends State<PosScreen> {
                   isLoading: provider.isHistoryRefreshing,
                   onPressed: provider.refreshHistory,
                 ),
-                const SizedBox(width: MmSpacing.md),
                 MmButton(
                   key: const Key('sales_history_new_sale_button'),
                   label: 'New Sale',
@@ -361,6 +427,8 @@ class _PosScreenState extends State<PosScreen> {
                       key: const Key('pos_catalog_search_bar'),
                       width: null,
                       controller: _catalogSearchController,
+                      focusNode: _catalogSearchFocusNode,
+                      showShortcutHint: !widget.showMenuButton,
                       placeholder:
                           'Search medicine by name, strength, or scan barcode...',
                       onChanged: provider.updateCatalogSearch,
@@ -616,6 +684,7 @@ class _PosScreenState extends State<PosScreen> {
                   PosSalesHistoryView(
                     provider: provider,
                     contentWidth: bodyWidth,
+                    searchFocusNode: _historySearchFocusNode,
                     onViewReceipt: _handleViewHistoricalReceipt,
                     onNewSale: () =>
                         provider.setMobileTab(PosMobileTab.catalog),
@@ -639,6 +708,7 @@ class _PosScreenState extends State<PosScreen> {
           key: const Key('pos_mobile_search_bar'),
           width: null,
           controller: _catalogSearchController,
+          focusNode: _catalogSearchFocusNode,
           placeholder: 'Search medicine or scan...',
           onChanged: provider.updateCatalogSearch,
         ),

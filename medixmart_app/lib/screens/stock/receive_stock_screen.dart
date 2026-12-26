@@ -1,3 +1,4 @@
+import 'dart:async';
 import '../../providers/alert_provider.dart';
 import '../../providers/pos_provider.dart';
 import 'package:flutter/material.dart';
@@ -9,10 +10,12 @@ import '../../models/api_exception.dart';
 import '../../models/medicine_model.dart';
 import '../../models/supplier_model.dart';
 import '../../providers/medicine_provider.dart';
+import '../../providers/supplier_provider.dart';
 import '../../providers/dashboard_provider.dart';
 import '../../services/api_client.dart';
 import '../../services/batch_service.dart';
 import '../../utils/formatters.dart';
+import '../../utils/keyboard_shortcuts.dart';
 import '../../utils/validators.dart';
 import '../../widgets/medicine_selector.dart';
 import '../../widgets/supplier_selector.dart';
@@ -44,14 +47,56 @@ class _ReceiveStockScreenState extends State<ReceiveStockScreen> {
   DateTime? _expiry;
   bool _saving = false;
   String? _error;
+  MmShortcutController? _shortcutController;
+  VoidCallback? _unregisterShortcuts;
   DateTime get _today => DateUtils.dateOnly(DateTime.now());
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _unregisterShortcuts?.call();
+    _shortcutController = MmShortcutScope.maybeOf(context);
+    _unregisterShortcuts = _shortcutController?.register(
+      MmWorkspaceShortcutRegistration(
+        isMutationPending: () => _saving,
+        onRefresh: () {
+          if (_saving) return;
+          unawaited(
+            context
+                .read<MedicineProvider?>()
+                ?.ensureSelectableLoaded(forceRefresh: true),
+          );
+          unawaited(
+            context
+                .read<SupplierProvider?>()
+                ?.ensureSelectableLoaded(forceRefresh: true),
+          );
+        },
+        onSubmit: () {
+          if (!_saving) _preview();
+        },
+      ),
+    );
+  }
+
+  @override
   void dispose() {
+    _saving = false;
+    _unregisterShortcuts?.call();
+    _shortcutController = null;
     for (final c in [_batch, _quantity, _cost, _price]) {
       c.dispose();
     }
     super.dispose();
+  }
+
+  void _setSaving(bool value) {
+    if (mounted) {
+      setState(() => _saving = value);
+    } else {
+      _saving = value;
+    }
+    _shortcutController?.refreshPendingMutation();
   }
 
   void _reset() {
@@ -131,6 +176,7 @@ class _ReceiveStockScreenState extends State<ReceiveStockScreen> {
       _saving = true;
       _error = null;
     });
+    _shortcutController?.refreshPendingMutation();
     try {
       final id = await service.receive(
         medicineId: _medicine!.id,
@@ -162,7 +208,7 @@ class _ReceiveStockScreenState extends State<ReceiveStockScreen> {
       }
       return;
     } finally {
-      if (mounted) setState(() => _saving = false);
+      _setSaving(false);
     }
     await Future.wait([
       medicines.refresh(),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -8,6 +9,7 @@ import '../../models/dashboard_models.dart';
 import '../../models/supplier_model.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/supplier_provider.dart';
+import '../../utils/keyboard_shortcuts.dart';
 import '../../widgets/mm_button.dart';
 import '../../widgets/mm_feedback_states.dart';
 import '../../widgets/pos_search_bar.dart';
@@ -77,6 +79,8 @@ class SuppliersScreen extends StatefulWidget {
 
 class _SuppliersScreenState extends State<SuppliersScreen> {
   late final TextEditingController _searchController;
+  final FocusNode _searchFocusNode = FocusNode();
+  VoidCallback? _unregisterShortcuts;
 
   @override
   void initState() {
@@ -90,8 +94,22 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _unregisterShortcuts?.call();
+    _unregisterShortcuts = MmShortcutScope.maybeOf(context)?.register(
+      MmWorkspaceShortcutRegistration(
+        resolveSearchFocusNode: () => _searchFocusNode,
+        onRefresh: () => unawaited(context.read<SupplierProvider>().refresh()),
+      ),
+    );
+  }
+
+  @override
   void dispose() {
+    _unregisterShortcuts?.call();
     _searchController.dispose();
+    _searchFocusNode.dispose();
     super.dispose();
   }
 
@@ -187,8 +205,10 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
         final areaWidth = constraints.maxWidth;
         final isCompact = areaWidth < _SuppliersBreakpoints.compactPadding;
         final horizontalPadding = isCompact ? MmSpacing.lg : MmSpacing.xxxl;
-        final singleRowHeader =
-            areaWidth >= _SuppliersBreakpoints.headerSingleRow;
+        final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final singleRowHeader = areaWidth >=
+            _SuppliersBreakpoints.headerSingleRow *
+                (textScale > 1.0 ? textScale : 1.0);
         final bodyContentWidth =
             math.max(0.0, areaWidth - (horizontalPadding * 2));
 
@@ -362,12 +382,14 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
             children: [
               Flexible(
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 340),
+                  constraints: const BoxConstraints(maxWidth: 360),
                   child: PosSearchBar(
                     key: const Key('suppliers_search_bar'),
                     width: double.infinity,
                     placeholder: 'Search supplier, contact, phone, or email...',
                     controller: _searchController,
+                    focusNode: _searchFocusNode,
+                    showShortcutHint: !widget.showMenuButton,
                     onChanged: provider.setSearchQuery,
                   ),
                 ),
@@ -400,6 +422,8 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
           width: double.infinity,
           placeholder: 'Search supplier, contact, phone, or email...',
           controller: _searchController,
+          focusNode: _searchFocusNode,
+          showShortcutHint: !widget.showMenuButton,
           onChanged: provider.setSearchQuery,
         ),
         const SizedBox(height: MmSpacing.md),
@@ -1000,8 +1024,10 @@ class _SupplierTableRow extends StatelessWidget {
             const SizedBox(width: MmSpacing.sm),
             Expanded(
               flex: _SupplierColFlex.actions,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.end,
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                spacing: MmSpacing.sm,
+                runSpacing: MmSpacing.xs,
                 children: [
                   MmButton(
                     key: Key('supplier_edit_${supplier.id}'),
@@ -1010,7 +1036,6 @@ class _SupplierTableRow extends StatelessWidget {
                     size: MmButtonSize.small,
                     onPressed: onEdit,
                   ),
-                  const SizedBox(width: MmSpacing.sm),
                   if (supplier.isActive)
                     MmButton(
                       key: Key('supplier_deactivate_${supplier.id}'),

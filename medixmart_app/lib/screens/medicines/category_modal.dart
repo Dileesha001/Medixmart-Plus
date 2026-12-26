@@ -8,6 +8,7 @@ import '../../widgets/mm_button.dart';
 import '../../widgets/mm_feedback_states.dart';
 import '../../widgets/mm_input_field.dart';
 import '../../widgets/mm_pending_request_guard.dart';
+import '../../widgets/mm_shortcut_widgets.dart';
 
 /// Opens the Medicine Categories modal.
 ///
@@ -204,8 +205,10 @@ class _CategoryModalDialogState extends State<_CategoryModalDialog> {
                       width: MmElevation.strokeThin,
                     ),
                   ),
-                  child: Form(
-                    key: _formKey,
+                  child: MmFormShortcutWrapper(
+                    onSubmit: _isSubmitting ? null : _handleCreate,
+                    child: Form(
+                      key: _formKey,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -272,6 +275,7 @@ class _CategoryModalDialogState extends State<_CategoryModalDialog> {
                         ),
                       ],
                     ),
+                  ),
                   ),
                 ),
                 const SizedBox(height: MmSpacing.lg),

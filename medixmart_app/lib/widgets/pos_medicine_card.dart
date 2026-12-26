@@ -3,6 +3,7 @@ import '../config/app_theme.dart';
 import '../models/dashboard_models.dart';
 import '../models/medicine_model.dart';
 import '../utils/formatters.dart';
+import 'mm_shortcut_widgets.dart';
 import 'status_badge.dart';
 
 /// Visual stock status variants matching Figma `POS Medicine Card` (`9:77`).
@@ -12,7 +13,7 @@ enum PosMedicineStockState { available, lowStock, expiredHold }
 ///
 /// Displays medicine title, stock status badge, category/stock summary,
 /// earliest FEFO batch preview (when available), and LKR selling price.
-class PosMedicineCard extends StatelessWidget {
+class PosMedicineCard extends StatefulWidget {
   final MedicineModel medicine;
   final int quantityInCart;
   final VoidCallback? onTap;
@@ -34,6 +35,17 @@ class PosMedicineCard extends StatelessWidget {
     }
     return PosMedicineStockState.available;
   }
+
+  @override
+  State<PosMedicineCard> createState() => _PosMedicineCardState();
+}
+
+class _PosMedicineCardState extends State<PosMedicineCard> {
+  bool _isFocused = false;
+
+  MedicineModel get medicine => widget.medicine;
+  int get quantityInCart => widget.quantityInCart;
+  PosMedicineStockState get stockState => widget.stockState;
 
   Color get _borderColor {
     if (quantityInCart > 0 && stockState != PosMedicineStockState.expiredHold) {
@@ -117,13 +129,26 @@ class PosMedicineCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final isBlocked = stockState == PosMedicineStockState.expiredHold;
 
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        key: Key('pos_med_card_${medicine.id}'),
-        onTap: isBlocked ? null : onTap,
-        borderRadius: BorderRadius.circular(MmRadius.lg),
-        child: Container(
+    return MmKeyboardHighlightBuilder(
+      builder: (context, isKeyboardMode) {
+        final showRing =
+            !isBlocked && widget.onTap != null && _isFocused && isKeyboardMode;
+        return MmFocusRingDecoration(
+          showFocusRing: showRing,
+          borderRadius: MmRadius.lg,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              key: Key('pos_med_card_${medicine.id}'),
+              onTap: isBlocked ? null : widget.onTap,
+              onFocusChange: (focused) {
+                if (_isFocused != focused) {
+                  setState(() => _isFocused = focused);
+                }
+              },
+              focusColor: Colors.transparent,
+              borderRadius: BorderRadius.circular(MmRadius.lg),
+              child: Container(
           padding: const EdgeInsets.all(MmSpacing.lg),
           decoration: BoxDecoration(
             color: MmColors.bgSurface,
@@ -220,7 +245,10 @@ class PosMedicineCard extends StatelessWidget {
             ],
           ),
         ),
-      ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
