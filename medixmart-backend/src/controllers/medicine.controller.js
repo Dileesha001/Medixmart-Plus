@@ -18,7 +18,10 @@ const MEDICINE_STOCK_JOINS = `
       SELECT
         b.medicine_id,
         COALESCE(SUM(b.current_quantity) FILTER (WHERE b.expiry_date >= CURRENT_DATE), 0)::int AS available_stock,
-        BOOL_OR(b.expiry_date < CURRENT_DATE) AS is_expired_hold
+        (
+          COALESCE(BOOL_OR(b.expiry_date < CURRENT_DATE), FALSE)
+          AND COALESCE(SUM(b.current_quantity) FILTER (WHERE b.expiry_date >= CURRENT_DATE), 0) = 0
+        ) AS is_expired_hold
       FROM batches b
       WHERE b.is_active = TRUE
         AND b.current_quantity > 0
