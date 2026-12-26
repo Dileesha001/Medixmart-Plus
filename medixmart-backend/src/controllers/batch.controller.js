@@ -42,8 +42,8 @@ const BATCH_SELECT_COLUMNS = `
   b.current_quantity,
   b.purchase_price,
   b.selling_price,
-  b.received_date,
-  b.expiry_date,
+  TO_CHAR(b.received_date, 'YYYY-MM-DD') AS received_date,
+  TO_CHAR(b.expiry_date, 'YYYY-MM-DD') AS expiry_date,
   b.is_active,
   b.created_at,
   b.updated_at
@@ -154,21 +154,6 @@ const validateMoney = (rawValue, fieldName) => {
     };
   }
   return { valid: true, value: num.toFixed(2) };
-};
-
-/**
- * Format a PostgreSQL DATE value (string or Date object) as YYYY-MM-DD.
- * @param {string|Date} value
- * @returns {string}
- */
-const toDateOnlyString = (value) => {
-  if (typeof value === 'string') {
-    return value.slice(0, 10);
-  }
-  const year = value.getFullYear();
-  const month = String(value.getMonth() + 1).padStart(2, '0');
-  const day = String(value.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
 };
 
 /**
@@ -623,8 +608,8 @@ const createBatch = async (req, res) => {
       current_quantity,
       purchase_price,
       selling_price,
-      received_date,
-      expiry_date,
+      TO_CHAR(received_date, 'YYYY-MM-DD') AS received_date,
+      TO_CHAR(expiry_date, 'YYYY-MM-DD') AS expiry_date,
       is_active,
       created_at,
       updated_at
@@ -647,11 +632,7 @@ const createBatch = async (req, res) => {
   // Return batch directly in data so Flutter reads response.data.id
   return successResponse(
     res,
-    {
-      ...created,
-      received_date: toDateOnlyString(created.received_date),
-      expiry_date: toDateOnlyString(created.expiry_date)
-    },
+    created,
     {},
     201
   );
