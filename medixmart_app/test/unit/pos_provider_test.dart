@@ -208,7 +208,25 @@ class _FakeSaleService extends SaleService {
 
 void main() {
   group('PosProvider', () {
-    test('cart add/increment/decrement/remove, blocks expired hold, computes totals & change',
+    test('limits repeat additions and increments when stock is known', () {
+      final pos = PosProvider(
+          saleService: _FakeSaleService(),
+          medicineService: _FakeMedicineService());
+      addTearDown(pos.dispose);
+      const item = MedicineModel(
+          id: 71,
+          categoryId: 1,
+          name: 'Sample',
+          sellingPrice: 12,
+          availableStock: 1);
+      pos.addMedicine(item);
+      pos.incrementItem(71);
+      pos.addMedicine(item);
+      expect(pos.totalUnits, 1);
+      expect(pos.checkoutError?.code, 'INSUFFICIENT_STOCK');
+    });
+    test(
+        'cart add/increment/decrement/remove, blocks expired hold, computes totals & change',
         () async {
       final medService = _FakeMedicineService();
       final saleService = _FakeSaleService();
@@ -246,7 +264,8 @@ void main() {
       expect(provider.isCartEmpty, isTrue);
     });
 
-    test('validates credit/split customer requirement and submits enriched sale',
+    test(
+        'validates credit/split customer requirement and submits enriched sale',
         () async {
       final medService = _FakeMedicineService();
       final saleService = _FakeSaleService();
@@ -301,7 +320,8 @@ void main() {
       final saleService = _FakeSaleService()
         ..errorOnCreate = const ApiException(
           code: 'INSUFFICIENT_STOCK',
-          message: "Insufficient stock for 'Paracetamol'. Available: 1, Requested: 2.",
+          message:
+              "Insufficient stock for 'Paracetamol'. Available: 1, Requested: 2.",
           statusCode: 400,
         );
       final provider = PosProvider(
