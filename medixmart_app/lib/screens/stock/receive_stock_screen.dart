@@ -47,6 +47,7 @@ class _ReceiveStockScreenState extends State<ReceiveStockScreen> {
   DateTime? _expiry;
   bool _saving = false;
   String? _error;
+  MmShortcutController? _shortcutController;
   VoidCallback? _unregisterShortcuts;
   DateTime get _today => DateUtils.dateOnly(DateTime.now());
 
@@ -54,9 +55,12 @@ class _ReceiveStockScreenState extends State<ReceiveStockScreen> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _unregisterShortcuts?.call();
-    _unregisterShortcuts = MmShortcutScope.maybeOf(context)?.register(
+    _shortcutController = MmShortcutScope.maybeOf(context);
+    _unregisterShortcuts = _shortcutController?.register(
       MmWorkspaceShortcutRegistration(
+        isMutationPending: () => _saving,
         onRefresh: () {
+          if (_saving) return;
           unawaited(
             context
                 .read<MedicineProvider?>()
@@ -77,11 +81,22 @@ class _ReceiveStockScreenState extends State<ReceiveStockScreen> {
 
   @override
   void dispose() {
+    _saving = false;
     _unregisterShortcuts?.call();
+    _shortcutController = null;
     for (final c in [_batch, _quantity, _cost, _price]) {
       c.dispose();
     }
     super.dispose();
+  }
+
+  void _setSaving(bool value) {
+    if (mounted) {
+      setState(() => _saving = value);
+    } else {
+      _saving = value;
+    }
+    _shortcutController?.refreshPendingMutation();
   }
 
   void _reset() {
@@ -161,6 +176,7 @@ class _ReceiveStockScreenState extends State<ReceiveStockScreen> {
       _saving = true;
       _error = null;
     });
+    _shortcutController?.refreshPendingMutation();
     try {
       final id = await service.receive(
         medicineId: _medicine!.id,
@@ -192,7 +208,7 @@ class _ReceiveStockScreenState extends State<ReceiveStockScreen> {
       }
       return;
     } finally {
-      if (mounted) setState(() => _saving = false);
+      _setSaving(false);
     }
     await Future.wait([
       medicines.refresh(),

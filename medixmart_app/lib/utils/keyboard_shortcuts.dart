@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 /// Categorization groups shown inside the Desktop Keyboard Shortcuts Overlay
 /// matching Figma `155:16` and `155:219`.
@@ -247,13 +248,20 @@ class MmWorkspaceShortcutRegistration {
   final VoidCallback? onRefresh;
   final VoidCallback? onSubmit;
   final VoidCallback? onTogglePosTab;
+  final bool Function()? isMutationPending;
 
   const MmWorkspaceShortcutRegistration({
     this.resolveSearchFocusNode,
     this.onRefresh,
     this.onSubmit,
     this.onTogglePosTab,
+    this.isMutationPending,
   });
+}
+
+class _MutationPendingNotifier extends ValueNotifier<bool> {
+  _MutationPendingNotifier() : super(false);
+  bool get isObserved => hasListeners;
 }
 
 /// Lightweight registry owned by the desktop shell so global keyboard shortcuts
@@ -261,13 +269,52 @@ class MmWorkspaceShortcutRegistration {
 /// sits in the sidebar, header, or workspace body.
 class MmShortcutController {
   final List<MmWorkspaceShortcutRegistration> _stack = [];
+  final _MutationPendingNotifier _pendingMutationNotifier =
+      _MutationPendingNotifier();
+  bool _isDisposed = false;
+
+  ValueNotifier<bool> get pendingMutationListenable => _pendingMutationNotifier;
 
   /// Registers the active workspace's handlers and returns a cleanup callback.
   VoidCallback register(MmWorkspaceShortcutRegistration registration) {
     _stack.add(registration);
+    refreshPendingMutation();
     return () {
       _stack.remove(registration);
+      refreshPendingMutation();
     };
+  }
+
+  /// Whether any currently mounted workspace has an in-flight critical save.
+  bool get hasPendingMutation =>
+      _stack.any((r) => r.isMutationPending?.call() == true);
+
+  /// Synchronizes [pendingMutationListenable] with [hasPendingMutation], safely
+  /// deferring notifications if invoked during a Flutter build/unmount phase.
+  void refreshPendingMutation() {
+    if (_isDisposed) return;
+    final next = hasPendingMutation;
+    if (_pendingMutationNotifier.value == next) return;
+    if (!_pendingMutationNotifier.isObserved) {
+      _pendingMutationNotifier.value = next;
+      return;
+    }
+    final phase = SchedulerBinding.instance.schedulerPhase;
+    if (phase == SchedulerPhase.persistentCallbacks ||
+        phase == SchedulerPhase.midFrameMicrotasks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (!_isDisposed) {
+          _pendingMutationNotifier.value = hasPendingMutation;
+        }
+      });
+    } else {
+      _pendingMutationNotifier.value = next;
+    }
+  }
+
+  void dispose() {
+    _isDisposed = true;
+    _pendingMutationNotifier.dispose();
   }
 
   MmWorkspaceShortcutRegistration? get _active =>
@@ -276,7 +323,7 @@ class MmShortcutController {
   FocusNode? resolveActiveSearchFocusNode() {
     for (var i = _stack.length - 1; i >= 0; i--) {
       final node = _stack[i].resolveSearchFocusNode?.call();
-      if (node != null && node.canRequestFocus) {
+      if (node != null && node.context != null && node.canRequestFocus) {
         return node;
       }
     }

@@ -34,6 +34,7 @@ import 'package:medixmart_app/services/staff_user_service.dart';
 import 'package:medixmart_app/services/supplier_service.dart';
 import 'package:medixmart_app/utils/keyboard_shortcuts.dart';
 import 'package:medixmart_app/widgets/mm_button.dart';
+import 'package:medixmart_app/widgets/mm_date_picker_field.dart';
 import 'package:medixmart_app/widgets/mm_shortcut_widgets.dart';
 import 'package:medixmart_app/widgets/pos_search_bar.dart';
 import 'package:provider/provider.dart';
@@ -282,6 +283,30 @@ class _ControlledSaleService extends SaleService {
   }
 }
 
+class _ControlledBatchApiClient extends Fake implements ApiClient {
+  Completer<Map<String, dynamic>>? pendingBatchPost;
+  int batchPostCalls = 0;
+  Map<String, dynamic>? lastBatchBody;
+
+  @override
+  Future<Map<String, dynamic>> post(
+    String endpoint, {
+    Object? body,
+    Map<String, dynamic>? queryParameters,
+    bool requiresAuth = true,
+  }) async {
+    expect(endpoint, '/batches');
+    batchPostCalls++;
+    lastBatchBody = body as Map<String, dynamic>?;
+    if (pendingBatchPost != null) {
+      return pendingBatchPost!.future;
+    }
+    return {
+      'data': {'id': 77},
+    };
+  }
+}
+
 AuthProvider _authenticatedProvider({required String role}) {
   final storage = _InMemoryStorage();
   final user = UserModel(
@@ -300,12 +325,14 @@ AuthProvider _authenticatedProvider({required String role}) {
 
 Widget _buildShellApp({
   Key? key,
-  required AuthProvider authProvider,
+  AuthProvider? authProvider,
+  bool includeAuthProvider = true,
   DashboardProvider? dashboardProvider,
   MedicineProvider? medicineProvider,
   SupplierProvider? supplierProvider,
   AlertProvider? alertProvider,
   PosProvider? posProvider,
+  ApiClient? apiClient,
   double textScale = 1.0,
 }) {
   final medService = _StubMedicineService();
@@ -319,7 +346,9 @@ Widget _buildShellApp({
   return MultiProvider(
     key: key,
     providers: [
-      ChangeNotifierProvider<AuthProvider>.value(value: authProvider),
+      if (apiClient != null) Provider<ApiClient>.value(value: apiClient),
+      if (includeAuthProvider && authProvider != null)
+        ChangeNotifierProvider<AuthProvider>.value(value: authProvider),
       ChangeNotifierProvider<DashboardProvider>(
         create: (_) => dashboardProvider ?? DashboardProvider(),
       ),
@@ -519,6 +548,79 @@ void main() {
         expect(find.text('3 of 16 matches'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'missing AuthProvider, null user, and unknown role get neither Admin F1 hint nor Alt+7 navigation',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final cases = <({
+          String label,
+          bool includeAuth,
+          AuthProvider? auth,
+        })>[
+          (label: 'missing AuthProvider', includeAuth: false, auth: null),
+          (
+            label: 'null user',
+            includeAuth: true,
+            auth: AuthProvider(
+              authService: _StubAuthService(),
+              tokenStorage: _InMemoryStorage(),
+              initialStatus: AuthStatus.unauthenticated,
+            ),
+          ),
+          (
+            label: 'unknown role',
+            includeAuth: true,
+            auth: _authenticatedProvider(role: 'guest'),
+          ),
+        ];
+
+        for (final testCase in cases) {
+          final dashboard = DashboardProvider();
+          await tester.pumpWidget(
+            _buildShellApp(
+              key: UniqueKey(),
+              includeAuthProvider: testCase.includeAuth,
+              authProvider: testCase.auth,
+              dashboardProvider: dashboard,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          // Alt+7 must stay blocked for non-admin sessions
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+          await tester.sendKeyEvent(LogicalKeyboardKey.digit7);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+          await tester.pumpAndSettle();
+          expect(
+            dashboard.selectedNavId,
+            'dashboard',
+            reason: 'Alt+7 must not navigate for ${testCase.label}',
+          );
+
+          // F1 overlay must omit Admin-only shortcut
+          await tester.sendKeyEvent(LogicalKeyboardKey.f1);
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const Key('shortcut_row_nav_admin')),
+            findsNothing,
+            reason: 'Alt+7 Admin hint must be hidden for ${testCase.label}',
+          );
+          expect(
+            find.text('16 shortcuts'),
+            findsOneWidget,
+            reason: 'Only 16 non-admin shortcuts for ${testCase.label}',
+          );
+
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pumpAndSettle();
+        }
+      },
+    );
   });
 
   group('Global Desktop Shortcuts & Safety Guards', () {
@@ -671,6 +773,268 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 300));
         expect(posProvider.isSubmittingSale, isFalse);
+      },
+    );
+
+    testWidgets(
+      'Receive Stock pending save blocks Alt+2 navigation and F5 refresh until delayed failure allows retry',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final auth = _authenticatedProvider(role: 'admin');
+        final dashboard = DashboardProvider()..selectNavItem('receive_batches');
+        final medService = _StubMedicineService();
+        final supService = _StubSupplierService();
+        final batchApi = _ControlledBatchApiClient()
+          ..pendingBatchPost = Completer<Map<String, dynamic>>();
+
+        await tester.pumpWidget(
+          _buildShellApp(
+            authProvider: auth,
+            dashboardProvider: dashboard,
+            medicineProvider: MedicineProvider(service: medService),
+            supplierProvider: SupplierProvider(service: supService),
+            apiClient: batchApi,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        Future<void> tapFinder(Finder target) async {
+          await tester.ensureVisible(target);
+          await tester.pumpAndSettle();
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+        }
+
+        // Fill valid batch receipt form
+        await tapFinder(find.byKey(const Key('supplier_selector_trigger')));
+        await tapFinder(find.byKey(const Key('supplier_picker_item_1')));
+        await tapFinder(find.byKey(const Key('medicine_selector_trigger')));
+        await tapFinder(find.byKey(const Key('medicine_picker_item_1')));
+        await tester.enterText(find.byKey(const Key('batch_number')), 'B-900');
+        await tester.enterText(find.byKey(const Key('quantity')), '25');
+        await tester.enterText(
+          find.byKey(const Key('purchase_price')),
+          '80.00',
+        );
+        await tester.enterText(
+          find.byKey(const Key('selling_price')),
+          '120.00',
+        );
+        final tomorrow =
+            DateUtils.addDaysToDate(DateUtils.dateOnly(DateTime.now()), 1);
+        final expiryPicker = tester
+            .widgetList<MmDatePickerField>(find.byType(MmDatePickerField))
+            .singleWhere((w) => w.label == 'Expiry date');
+        expiryPicker.onChanged!(tomorrow);
+        await tester.pumpAndSettle();
+
+        final medFetchesBeforeSave = medService.fetchCount;
+        final supFetchesBeforeSave = supService.fetchCount;
+
+        // Start in-flight batch save
+        await tester.ensureVisible(find.text('Save stock'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Save stock'));
+        await tester.pump();
+        expect(batchApi.batchPostCalls, 1);
+
+        // Alt+2 navigation must be blocked while Receive Stock save is pending
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.digit2);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+        await tester.pump();
+        expect(dashboard.selectedNavId, 'receive_batches');
+        expect(
+          find.text('Please wait for the current request to complete.'),
+          findsOneWidget,
+        );
+
+        // F5 refresh must also be blocked while Receive Stock save is pending
+        await tester.sendKeyEvent(LogicalKeyboardKey.f5);
+        await tester.pump();
+        expect(medService.fetchCount, medFetchesBeforeSave);
+        expect(supService.fetchCount, supFetchesBeforeSave);
+
+        // Delayed failure completes — form and error remain visible for retry
+        batchApi.pendingBatchPost!.completeError(
+          const ApiException(
+            code: 'BATCH_CONFLICT',
+            message: 'Batch B-900 already exists.',
+            statusCode: 409,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(dashboard.selectedNavId, 'receive_batches');
+        expect(find.text('Batch B-900 already exists.'), findsOneWidget);
+        final batchField = tester.widget<TextField>(
+          find.byKey(const Key('batch_number')),
+        );
+        expect(batchField.controller?.text, 'B-900');
+
+        // Retry succeeds cleanly and clears form
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pumpAndSettle();
+        batchApi.pendingBatchPost = null;
+        await tapFinder(find.text('Save stock'));
+        expect(batchApi.batchPostCalls, 2);
+        expect(find.text('Stock saved. Batch ID #77'), findsOneWidget);
+        expect(batchField.controller?.text, isEmpty);
+
+        // Navigation is unlocked again once saving has finished
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.digit2);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+        await tester.pumpAndSettle();
+        expect(dashboard.selectedNavId, 'checkout');
+      },
+    );
+
+    testWidgets(
+      'narrow POS layout blocks Ctrl+Enter on Catalog and submits exactly once on visible Cart',
+      (tester) async {
+        tester.view.physicalSize = const Size(600, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final auth = _authenticatedProvider(role: 'admin');
+        final dashboard = DashboardProvider()..selectNavItem('checkout');
+        final medService = _StubMedicineService();
+        final saleService = _ControlledSaleService();
+        final posProvider = PosProvider(
+          saleService: saleService,
+          medicineService: medService,
+        );
+        posProvider.addMedicine(
+          const MedicineModel(
+            id: 1,
+            categoryId: 1,
+            name: 'Paracetamol 500mg',
+            sellingPrice: 120,
+            availableStock: 50,
+          ),
+        );
+        posProvider.setMobileTab(PosMobileTab.catalog);
+
+        await tester.pumpWidget(
+          _buildShellApp(
+            authProvider: auth,
+            dashboardProvider: dashboard,
+            medicineProvider: MedicineProvider(service: medService),
+            posProvider: posProvider,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(posProvider.activeTab, PosWorkspaceTab.checkout);
+        expect(posProvider.mobileTab, PosMobileTab.catalog);
+
+        // Ctrl+Enter from narrow Catalog must submit ZERO sales
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+        expect(saleService.createSaleCalls, 0);
+
+        // Switch to visible Cart tab -> Ctrl+Enter submits exactly once
+        posProvider.setMobileTab(PosMobileTab.cart);
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+        expect(saleService.createSaleCalls, 1);
+      },
+    );
+
+    testWidgets(
+      'narrow POS Ctrl+K and / focus visible catalog search for typing and decline when Cart has no search bar',
+      (tester) async {
+        tester.view.physicalSize = const Size(600, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final auth = _authenticatedProvider(role: 'admin');
+        final dashboard = DashboardProvider()..selectNavItem('checkout');
+        final medService = _StubMedicineService();
+        final saleService = _ControlledSaleService();
+        final posProvider = PosProvider(
+          saleService: saleService,
+          medicineService: medService,
+          searchDebounceDuration: Duration.zero,
+        );
+
+        await tester.pumpWidget(
+          _buildShellApp(
+            authProvider: auth,
+            dashboardProvider: dashboard,
+            medicineProvider: MedicineProvider(service: medService),
+            posProvider: posProvider,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final mobileSearchFieldFinder = find.descendant(
+          of: find.byKey(const Key('pos_mobile_search_bar')),
+          matching: find.byType(TextField),
+        );
+        expect(mobileSearchFieldFinder, findsOneWidget);
+
+        // Ctrl+K focuses pos_mobile_search_bar so typing goes straight into it
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+
+        final mobileSearchField =
+            tester.widget<TextField>(mobileSearchFieldFinder);
+        expect(mobileSearchField.focusNode?.hasFocus, isTrue);
+
+        tester.testTextInput.enterText('para');
+        await tester.pumpAndSettle();
+        expect(mobileSearchField.controller?.text, 'para');
+        expect(posProvider.catalogSearchQuery, 'para');
+
+        // Clear and unfocus search via Esc twice
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(mobileSearchField.focusNode?.hasFocus, isFalse);
+        expect(mobileSearchField.controller?.text, isEmpty);
+
+        // '/' focuses pos_mobile_search_bar cleanly for typing
+        await tester.sendKeyEvent(LogicalKeyboardKey.slash);
+        await tester.pumpAndSettle();
+        expect(mobileSearchField.focusNode?.hasFocus, isTrue);
+        expect(mobileSearchField.controller?.text, isEmpty);
+
+        tester.testTextInput.enterText('amox');
+        await tester.pumpAndSettle();
+        expect(mobileSearchField.controller?.text, 'amox');
+        expect(posProvider.catalogSearchQuery, 'amox');
+
+        // Switch to narrow Cart tab where no search bar is mounted -> shortcuts decline
+        posProvider.setMobileTab(PosMobileTab.cart);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('pos_mobile_search_bar')), findsNothing);
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        final ctrlKHandled = await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+        expect(ctrlKHandled, isFalse);
+
+        final slashHandled = await tester.sendKeyEvent(LogicalKeyboardKey.slash);
+        await tester.pumpAndSettle();
+        expect(slashHandled, isFalse);
       },
     );
 

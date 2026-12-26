@@ -174,13 +174,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_handleDesktopKeyEvent);
     _dashboardProvider?.stopAutoRefresh();
+    _shortcutController.dispose();
     _searchController.dispose();
     _dashboardSearchFocusNode.dispose();
     super.dispose();
   }
 
   bool _isAdminSession() {
-    return context.read<AuthProvider?>()?.user?.isPharmacist != true;
+    return context.read<AuthProvider?>()?.user?.isAdmin == true;
   }
 
   Future<void> _openShortcutsOverlay() async {
@@ -370,13 +371,17 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       return true;
     }
     final navId = context.read<DashboardProvider>().selectedNavId;
-    return navId == 'dashboard' && _dashboardSearchFocusNode.canRequestFocus;
+    return navId == 'dashboard' &&
+        _dashboardSearchFocusNode.context != null &&
+        _dashboardSearchFocusNode.canRequestFocus;
   }
 
   bool _focusActiveSearch() {
     if (_shortcutController.focusSearch()) return true;
     final navId = context.read<DashboardProvider>().selectedNavId;
-    if (navId == 'dashboard' && _dashboardSearchFocusNode.canRequestFocus) {
+    if (navId == 'dashboard' &&
+        _dashboardSearchFocusNode.context != null &&
+        _dashboardSearchFocusNode.canRequestFocus) {
       _dashboardSearchFocusNode.requestFocus();
       return true;
     }
@@ -407,7 +412,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final adminWs = context.read<AdminWorkspaceProvider?>();
     return pos?.isSubmittingSale == true ||
         auth?.isChangingPassword == true ||
-        adminWs?.isSavingSettings == true;
+        adminWs?.isSavingSettings == true ||
+        _shortcutController.hasPendingMutation;
   }
 
   void _handleServerReconnected() {
@@ -599,9 +605,15 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
     return MmShortcutScope(
       controller: _shortcutController,
-      child: MmPendingRequestGuard(
-        isPending: isCriticalPending,
-        pendingMessage: 'Please wait for the current request to complete.',
+      child: ValueListenableBuilder<bool>(
+        valueListenable: _shortcutController.pendingMutationListenable,
+        builder: (context, workspaceMutationPending, child) {
+          return MmPendingRequestGuard(
+            isPending: isCriticalPending || workspaceMutationPending,
+            pendingMessage: 'Please wait for the current request to complete.',
+            child: child!,
+          );
+        },
         child: LayoutBuilder(
           builder: (context, constraints) {
             final showPermanentSidebar =

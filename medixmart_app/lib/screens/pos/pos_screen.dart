@@ -48,6 +48,7 @@ class _PosScreenState extends State<PosScreen> {
   late final TextEditingController _catalogSearchController;
   final FocusNode _catalogSearchFocusNode = FocusNode();
   final FocusNode _historySearchFocusNode = FocusNode();
+  bool _isDesktopLayout = false;
   VoidCallback? _unregisterShortcuts;
 
   static const List<String> _weekdayNames = [
@@ -80,9 +81,19 @@ class _PosScreenState extends State<PosScreen> {
       MmWorkspaceShortcutRegistration(
         resolveSearchFocusNode: () {
           final provider = context.read<PosProvider>();
-          return provider.activeTab == PosWorkspaceTab.history
-              ? _historySearchFocusNode
-              : _catalogSearchFocusNode;
+          if (_isDesktopLayout) {
+            return provider.activeTab == PosWorkspaceTab.history
+                ? _historySearchFocusNode
+                : _catalogSearchFocusNode;
+          }
+          switch (provider.mobileTab) {
+            case PosMobileTab.catalog:
+              return _catalogSearchFocusNode;
+            case PosMobileTab.history:
+              return _historySearchFocusNode;
+            case PosMobileTab.cart:
+              return null;
+          }
         },
         onRefresh: () {
           final provider = context.read<PosProvider>();
@@ -101,7 +112,10 @@ class _PosScreenState extends State<PosScreen> {
         },
         onSubmit: () {
           final provider = context.read<PosProvider>();
-          if (provider.activeTab == PosWorkspaceTab.checkout &&
+          final isCheckoutVisible = _isDesktopLayout
+              ? provider.activeTab == PosWorkspaceTab.checkout
+              : provider.mobileTab == PosMobileTab.cart;
+          if (isCheckoutVisible &&
               !provider.isCartEmpty &&
               !provider.isSubmittingSale) {
             unawaited(_handleCompleteSale());
@@ -205,6 +219,7 @@ class _PosScreenState extends State<PosScreen> {
       builder: (context, constraints) {
         final areaWidth = constraints.maxWidth;
         final isDesktop = areaWidth >= _PosBreakpoints.desktopSplit;
+        _isDesktopLayout = isDesktop;
 
         if (!isDesktop) {
           return _buildMobileLayout(provider, areaWidth);
@@ -669,6 +684,7 @@ class _PosScreenState extends State<PosScreen> {
                   PosSalesHistoryView(
                     provider: provider,
                     contentWidth: bodyWidth,
+                    searchFocusNode: _historySearchFocusNode,
                     onViewReceipt: _handleViewHistoricalReceipt,
                     onNewSale: () =>
                         provider.setMobileTab(PosMobileTab.catalog),
@@ -692,6 +708,7 @@ class _PosScreenState extends State<PosScreen> {
           key: const Key('pos_mobile_search_bar'),
           width: null,
           controller: _catalogSearchController,
+          focusNode: _catalogSearchFocusNode,
           placeholder: 'Search medicine or scan...',
           onChanged: provider.updateCatalogSearch,
         ),

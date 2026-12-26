@@ -1,3 +1,4 @@
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medixmart_app/utils/keyboard_shortcuts.dart';
 
@@ -105,6 +106,51 @@ void main() {
 
       disposeBase();
       expect(controller.triggerRefresh(), isFalse);
+      controller.dispose();
     });
+
+    test(
+      'MmShortcutController declines unattached FocusNodes and tracks pending mutations',
+      () {
+        final controller = MmShortcutController();
+        final detachedNode = FocusNode();
+        addTearDown(detachedNode.dispose);
+
+        var saving = false;
+        final disposeReg = controller.register(
+          MmWorkspaceShortcutRegistration(
+            resolveSearchFocusNode: () => detachedNode,
+            isMutationPending: () => saving,
+          ),
+        );
+
+        // Detached FocusNode (context == null) must be declined
+        expect(controller.resolveActiveSearchFocusNode(), isNull);
+        expect(controller.focusSearch(), isFalse);
+
+        // Pending mutation state syncs synchronously and via ValueNotifier
+        expect(controller.hasPendingMutation, isFalse);
+        expect(controller.pendingMutationListenable.value, isFalse);
+
+        saving = true;
+        controller.refreshPendingMutation();
+        expect(controller.hasPendingMutation, isTrue);
+        expect(controller.pendingMutationListenable.value, isTrue);
+
+        saving = false;
+        controller.refreshPendingMutation();
+        expect(controller.hasPendingMutation, isFalse);
+        expect(controller.pendingMutationListenable.value, isFalse);
+
+        saving = true;
+        controller.refreshPendingMutation();
+        expect(controller.hasPendingMutation, isTrue);
+
+        disposeReg();
+        expect(controller.hasPendingMutation, isFalse);
+        expect(controller.pendingMutationListenable.value, isFalse);
+        controller.dispose();
+      },
+    );
   });
 }
