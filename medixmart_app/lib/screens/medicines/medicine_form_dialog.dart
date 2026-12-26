@@ -10,6 +10,7 @@ import '../../widgets/mm_button.dart';
 import '../../widgets/mm_dropdown_field.dart';
 import '../../widgets/mm_input_field.dart';
 import '../../widgets/mm_pending_request_guard.dart';
+import '../../widgets/mm_shortcut_widgets.dart';
 import 'category_modal.dart';
 
 /// Standard pharmacy dosage forms offered in the Add / Edit Medicine dialog.
@@ -259,9 +260,11 @@ class _MedicineFormDialogState extends State<_MedicineFormDialog> {
       ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 580),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(MmSpacing.xxl),
-          child: Form(
+        child: MmFormShortcutWrapper(
+          onSubmit: _isSubmitting ? null : _handleSubmit,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(MmSpacing.xxl),
+            child: Form(
             key: _formKey,
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -620,6 +623,7 @@ class _MedicineFormDialogState extends State<_MedicineFormDialog> {
               ],
             ),
           ),
+        ),
         ),
       ),
       ),

@@ -17,6 +17,8 @@ import '../../widgets/status_badge.dart';
 class PosSalesHistoryView extends StatefulWidget {
   final PosProvider provider;
   final double contentWidth;
+  final FocusNode? searchFocusNode;
+  final bool showShortcutHint;
   final ValueChanged<SaleSummaryModel> onViewReceipt;
   final VoidCallback onNewSale;
 
@@ -24,6 +26,8 @@ class PosSalesHistoryView extends StatefulWidget {
     super.key,
     required this.provider,
     required this.contentWidth,
+    this.searchFocusNode,
+    this.showShortcutHint = false,
     required this.onViewReceipt,
     required this.onNewSale,
   });
@@ -140,6 +144,8 @@ class _PosSalesHistoryViewState extends State<PosSalesHistoryView> {
                         key: const Key('sales_history_search_bar'),
                         width: null,
                         controller: _searchController,
+                        focusNode: widget.searchFocusNode,
+                        showShortcutHint: widget.showShortcutHint,
                         placeholder:
                             'Search by invoice number, customer, or cashier...',
                         onChanged: provider.updateHistorySearch,
@@ -164,6 +170,8 @@ class _PosSalesHistoryViewState extends State<PosSalesHistoryView> {
                       key: const Key('sales_history_search_bar'),
                       width: null,
                       controller: _searchController,
+                      focusNode: widget.searchFocusNode,
+                      showShortcutHint: widget.showShortcutHint,
                       placeholder:
                           'Search by invoice number, customer, or cashier...',
                       onChanged: provider.updateHistorySearch,

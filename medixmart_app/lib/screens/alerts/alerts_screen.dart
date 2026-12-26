@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -10,6 +11,7 @@ import '../../models/dashboard_models.dart';
 import '../../providers/alert_provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../utils/formatters.dart';
+import '../../utils/keyboard_shortcuts.dart';
 import '../../widgets/mm_button.dart';
 import '../../widgets/mm_feedback_states.dart';
 import '../../widgets/status_badge.dart';
@@ -41,6 +43,8 @@ class AlertsScreen extends StatefulWidget {
 }
 
 class _AlertsScreenState extends State<AlertsScreen> {
+  VoidCallback? _unregisterShortcuts;
+
   @override
   void initState() {
     super.initState();
@@ -49,6 +53,23 @@ class _AlertsScreenState extends State<AlertsScreen> {
         context.read<AlertProvider>().ensureLoaded();
       }
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _unregisterShortcuts?.call();
+    _unregisterShortcuts = MmShortcutScope.maybeOf(context)?.register(
+      MmWorkspaceShortcutRegistration(
+        onRefresh: () => unawaited(context.read<AlertProvider>().refresh()),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _unregisterShortcuts?.call();
+    super.dispose();
   }
 
   void _showSnackBar(String message, {bool isError = false}) {

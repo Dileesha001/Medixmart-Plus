@@ -47,4 +47,5 @@ abstract final class AppAssets {
   static const String iconTrash = 'assets/icons/icon_trash.svg';
   static const String iconPrinter = 'assets/icons/icon_printer.svg';
   static const String iconCheckPrimary = 'assets/icons/icon_check_primary.svg';
+  static const String iconKeyboard = 'assets/icons/icon_keyboard.svg';
 }

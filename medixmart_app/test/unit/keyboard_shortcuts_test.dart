@@ -1,0 +1,110 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:medixmart_app/utils/keyboard_shortcuts.dart';
+
+void main() {
+  group('MmShortcutCatalog', () {
+    test('exposes 17 shortcuts for Admin across 4 categorized groups', () {
+      final adminAll = MmShortcutCatalog.visibleForRole(isAdmin: true);
+      expect(adminAll.length, 17);
+
+      expect(
+        MmShortcutCatalog.byCategory(
+          MmShortcutCategory.globalAndSearch,
+          isAdmin: true,
+        ).length,
+        5,
+      );
+      expect(
+        MmShortcutCatalog.byCategory(
+          MmShortcutCategory.formsAndDialogs,
+          isAdmin: true,
+        ).length,
+        3,
+      );
+      expect(
+        MmShortcutCatalog.byCategory(
+          MmShortcutCategory.workspaceNavigation,
+          isAdmin: true,
+        ).length,
+        7,
+      );
+      expect(
+        MmShortcutCatalog.byCategory(
+          MmShortcutCategory.posCheckout,
+          isAdmin: true,
+        ).length,
+        2,
+      );
+
+      final adminShortcut = adminAll.firstWhere((s) => s.id == 'nav_admin');
+      expect(adminShortcut.action, 'Admin');
+      expect(adminShortcut.keyComboLabel, 'Alt+7');
+      expect(adminShortcut.adminOnly, isTrue);
+    });
+
+    test('hides Admin-only Alt+7 shortcut for Pharmacist sessions (16 total)',
+        () {
+      final pharmacistAll = MmShortcutCatalog.visibleForRole(isAdmin: false);
+      expect(pharmacistAll.length, 16);
+      expect(pharmacistAll.any((s) => s.id == 'nav_admin'), isFalse);
+      expect(
+        MmShortcutCatalog.byCategory(
+          MmShortcutCategory.workspaceNavigation,
+          isAdmin: false,
+        ).length,
+        6,
+      );
+    });
+
+    test('filters accurately by action text, key combo, and keywords', () {
+      // Matches Figma 155:219 Pharmacist View ("search" -> 3 of 16 matches)
+      final searchMatches = MmShortcutCatalog.filter('search', isAdmin: false);
+      expect(searchMatches.length, 3);
+      expect(
+        searchMatches.map((s) => s.id).toList(),
+        equals(['focus_search', 'quick_search', 'clear_or_close']),
+      );
+
+      // Key combo search
+      final alt2 = MmShortcutCatalog.filter('Alt+2', isAdmin: true);
+      expect(alt2.length, 1);
+      expect(alt2.single.id, 'nav_checkout');
+
+      // Pharmacist cannot discover hidden Admin shortcut via search
+      final adminSearch = MmShortcutCatalog.filter('Alt+7', isAdmin: false);
+      expect(adminSearch, isEmpty);
+
+      final adminSearchAsAdmin =
+          MmShortcutCatalog.filter('Alt+7', isAdmin: true);
+      expect(adminSearchAsAdmin.length, 1);
+      expect(adminSearchAsAdmin.single.id, 'nav_admin');
+    });
+
+    test('MmShortcutController uses LIFO stack for nested workspace handlers',
+        () {
+      final controller = MmShortcutController();
+      var baseRefreshes = 0;
+      var nestedRefreshes = 0;
+
+      final disposeBase = controller.register(
+        MmWorkspaceShortcutRegistration(onRefresh: () => baseRefreshes++),
+      );
+      expect(controller.triggerRefresh(), isTrue);
+      expect(baseRefreshes, 1);
+
+      final disposeNested = controller.register(
+        MmWorkspaceShortcutRegistration(onRefresh: () => nestedRefreshes++),
+      );
+      expect(controller.triggerRefresh(), isTrue);
+      expect(nestedRefreshes, 1);
+      expect(baseRefreshes, 1);
+
+      disposeNested();
+      expect(controller.triggerRefresh(), isTrue);
+      expect(baseRefreshes, 2);
+
+      disposeBase();
+      expect(controller.triggerRefresh(), isFalse);
+    });
+  });
+}
