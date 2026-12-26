@@ -16,8 +16,9 @@ function index(rows, identity) {
 }
 
 async function plan(client, rows) {
-  const query = async sql => (await client.query(sql)).rows;
-  const [{ today }] = await query("SELECT (now() AT TIME ZONE 'Asia/Colombo')::date::text AS today");
+  const { timezone } = require('../../medixmart-backend/src/config/environment').business;
+  const query = async (sql, params) => (await client.query(sql, params)).rows;
+  const [{ today }] = await query("SELECT to_char(now() AT TIME ZONE $1, 'YYYY-MM-DD') AS today", [timezone]);
   const categories = index(await query('SELECT id,name FROM categories'), r => key(r.name));
   const suppliers = index(await query('SELECT id,name,phone,is_active FROM suppliers'), r => key(r.name));
   const medicines = index(await query(
@@ -25,7 +26,8 @@ async function plan(client, rows) {
   ), r => key(r.name, r.strength));
   const batches = index(await query(
     'SELECT medicine_id,supplier_id,batch_number,initial_quantity,purchase_price,selling_price,' +
-    'received_date::text,expiry_date::text,is_active FROM batches'
+    "to_char(received_date, 'YYYY-MM-DD') AS received_date, " +
+    "to_char(expiry_date, 'YYYY-MM-DD') AS expiry_date,is_active FROM batches"
   ), r => key(String(r.medicine_id), r.batch_number));
 
   const results = [];
@@ -85,17 +87,30 @@ async function plan(client, rows) {
   return { results, inserts };
 }
 
-async function insert(client, { r, cat, sup, med }) {
+async function resolveMasters(client, { r, cat, sup, med }) {
   const id = async (sql, params) => (await client.query(sql + ' RETURNING id', params)).rows[0].id;
   if (cat.id < 0) cat.id = await id('INSERT INTO categories(name) VALUES($1)', [r.category]);
   if (sup.id < 0) sup.id = await id('INSERT INTO suppliers(name,phone) VALUES($1,$2)', [r.supplier_name, r.supplier_phone]);
   if (med.id < 0) med.id = await id(
     'INSERT INTO medicines(category_id,name,strength,dosage_form,cost_price,selling_price) VALUES($1,$2,$3,$4,$5,$6)',
     [cat.id, r.medicine_name, r.strength, r.dosage_form, r.purchase_price, r.selling_price]);
+  return [med.id, sup.id, r.batch_number, r.initial_quantity, r.purchase_price,
+    r.selling_price, r.received_date, r.expiry_date];
+}
+
+// AFTER ROW triggers see the entire statement, not a partial opening balance.
+async function insertBatches(client, inserts) {
+  const columns = Array.from({ length: 8 }, () => []);
+  for (const item of inserts) {
+    const values = await resolveMasters(client, item);
+    values.forEach((value, i) => columns[i].push(value));
+  }
   await client.query(
     'INSERT INTO batches(medicine_id,supplier_id,batch_number,initial_quantity,current_quantity,' +
-    'purchase_price,selling_price,received_date,expiry_date) VALUES($1,$2,$3,$4,$4,$5,$6,$7,$8)',
-    [med.id, sup.id, r.batch_number, r.initial_quantity, r.purchase_price, r.selling_price, r.received_date, r.expiry_date]);
+    'purchase_price,selling_price,received_date,expiry_date) ' +
+    'SELECT med,sup,batch,qty,qty,cost,price,received,expiry FROM unnest(' +
+    '$1::int[], $2::int[], $3::text[], $4::int[], $5::numeric[], $6::numeric[], $7::date[], $8::date[]) ' +
+    'AS input(med,sup,batch,qty,cost,price,received,expiry)', columns);
 }
 
 async function importStock(client, rows, apply = false) {
@@ -109,7 +124,7 @@ async function importStock(client, rows, apply = false) {
     const invalid = results.filter(row => row.issues.length).length;
     const commit = apply && !invalid;
     if (commit) {
-      for (const item of inserts) await insert(client, item);
+      if (inserts.length) await insertBatches(client, inserts);
     }
     await client.query(commit ? 'COMMIT' : 'ROLLBACK');
     if (commit) for (const item of inserts) item.result.status = 'inserted';
@@ -117,7 +132,7 @@ async function importStock(client, rows, apply = false) {
       skipped: results.length - invalid - inserts.length, batches: inserts.length,
       units: inserts.reduce((n, item) => n + Number(item.r.initial_quantity), 0), results };
   } catch (error) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     throw error;
   }
 }

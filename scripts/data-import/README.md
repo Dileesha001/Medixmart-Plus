@@ -21,9 +21,9 @@ Use **example.csv** as the header template. Export Excel as CSV UTF-8, keeping p
 | batch_number | Required, up to 50 characters, unique per medicine. |
 | initial_quantity | Positive whole number of **units currently on hand at migration**. This is the opening balance, not the original shipment before past sales. |
 | purchase_price, selling_price | LKR per unit, 0 to 99999999.99, decimal point and up to two fractional digits. |
-| received_date, expiry_date | YYYY-MM-DD. Received no later than today, expiry after today, Asia/Colombo. |
+| received_date, expiry_date | YYYY-MM-DD. Received no later than today, expiry after today, backend TIMEZONE (default Asia/Colombo). |
 
-Columns may be reordered. Extra or missing headers are rejected. Quoted commas, escaped quotes and a UTF-8 BOM are supported. Names and batch numbers are trimmed and matched case-insensitively. Missing masters are created. The first row for a new medicine sets its default cost and price. Individual batches keep their own prices. Existing masters and stock are never overwritten.
+Columns may be reordered. Extra or missing headers are rejected. LF, CRLF and mixed line endings are accepted. Embedded line breaks in fields are rejected. Quoted commas, escaped quotes and a UTF-8 BOM are supported. Names and batch numbers are trimmed and matched case-insensitively. Missing masters are created. The first row for a new medicine sets its default cost and price. Individual batches keep their own prices. Existing masters and stock are never overwritten.
 
 ## Applying a reviewed file
 
@@ -49,4 +49,13 @@ $env:STOCK_IMPORT_TEST='1'
 npm.cmd test
 ```
 
-The second command set includes PostgreSQL tests using session-local temporary tables. The configured database needs the Medixmart schema and permission to create temporary tables.
+The opt-in STOCK_IMPORT_TEST run includes PostgreSQL tests using session-local temporary tables. The configured database needs the Medixmart schema and permission to create temporary tables.
+
+Set STOCK_SCHEMA_TEST=1 only with DB_NAME pointing at an empty, disposable database
+named csvtest_ followed by ten lowercase hexadecimal characters. Apply the backend
+migrations first. This test writes fixtures and exercises real foreign keys and
+low-stock triggers. Dispose of the test database afterwards.
+
+Batches are inserted together so stock triggers see each medicine's opening total.
+An unfinished report created by the current run is removed on a best-effort basis.
+An existing report is never overwritten. Errors identify the operation and error code.

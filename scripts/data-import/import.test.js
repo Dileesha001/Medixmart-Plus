@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { readRows, validate } = require('./csv');
 const { importStock } = require('./stock');
-const sample = fs.readFileSync(path.join(__dirname, 'example.csv'), 'utf8').trim();
+const sample = fs.readFileSync(path.join(__dirname, 'example.csv'), 'utf8').replaceAll('\r\n', '\n').trim();
 const parse = str => readRows(Buffer.from(str));
 const first = sample.split('\n')[1];
 
@@ -42,6 +42,7 @@ test('PostgreSQL dry run, atomic writes, duplicates and rerun after sale',
     try {
       // Shadow real tables for the whole session. Never write to the pharmacy tables.
       await client.query('SET search_path TO pg_temp');
+      await client.query("SET DateStyle TO 'SQL, DMY'");
       for (const table of ['categories','suppliers','medicines','batches']) {
         await client.query('CREATE TEMP TABLE ' + table + ' (LIKE public.' + table + ' INCLUDING ALL)');
         await client.query('ALTER TABLE ' + table + ' ALTER COLUMN id DROP DEFAULT, ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY');
@@ -68,6 +69,91 @@ test('PostgreSQL dry run, atomic writes, duplicates and rerun after sale',
       assert.equal((await client.query("SELECT current_quantity FROM batches WHERE batch_number='TRAIN-A'")).rows[0].current_quantity, 2);
     } finally {
       client.release(true);
-      await db.pool.end();
     }
   });
+
+const { run: runCli } = require('./import');
+
+test('mixed line endings, embedded newlines and blank phones', () => {
+  const mixed = sample.replace('\n', '\r\n') + '\n' + first;
+  assert.deepEqual(parse(mixed).map(row => row.line), [2, 3, 4]);
+  const bad = parse(sample.replace('Sample, Distributors', 'Sample,\nDistributors'));
+  assert.deepEqual(bad[0].errors, ['Embedded newline in field']);
+  assert.equal(validate({ ...parse(sample)[0].fields, supplier_phone: '' }, '2026-12-25').length, 1);
+});
+
+test('flags cannot become report filenames', async () => {
+  for (const flag of ['--apply', '--dry-run', '-x', '']) {
+    await assert.rejects(runCli(['example.csv', '--report', flag]), /Usage/);
+  }
+});
+
+test('rollback failure preserves the database error', async () => {
+  const cause = Error('lock timeout');
+  const client = { async query(sql) {
+    if (sql === 'BEGIN') return;
+    if (sql === 'ROLLBACK') throw Error('connection lost');
+    throw cause;
+  } };
+  await assert.rejects(importStock(client, [], true), error => error === cause);
+});
+
+test('failed import frees its report path before pool shutdown and protects existing files', async t => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'stock-report-'));
+  const file = path.join(dir, 'report.json');
+  t.after(() => {
+    if (fs.existsSync(file)) fs.unlinkSync(file);
+    fs.rmdirSync(dir);
+  });
+  const args = [path.join(__dirname, 'example.csv'), '--apply', '--report', file];
+  const atShutdown = [];
+  const connect = () => ({
+    getClient: async () => ({
+      query: async sql => {
+        if (sql.startsWith('SELECT current_database')) return { rows: [{ name: 'test' }] };
+        if (sql.startsWith('LOCK')) throw Object.assign(Error('private row'), { code: '55P03' });
+      },
+      release() {}
+    }),
+    pool: { async end() {
+      atShutdown.push(fs.existsSync(file));
+      throw Error('shutdown failed');
+    } }
+  });
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(runCli(args, connect), /^Error: database import: 55P03$/);
+  }
+  assert.deepEqual(atShutdown, [false, false]);
+  fs.writeFileSync(file, 'original');
+  await assert.rejects(runCli(args, connect), /report creation: EEXIST/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'original');
+});
+
+// Run only in a fresh, disposable database with migrations already applied.
+test('real batch foreign keys and low-stock triggers see the final opening balance',
+  { skip: process.env.STOCK_SCHEMA_TEST !== '1' }, async () => {
+    const db = require('../../medixmart-backend/src/config/db');
+    const client = await db.getClient();
+    try {
+      const target = (await client.query('SELECT current_database() AS name')).rows[0].name;
+      assert.match(target, /^csvtest_[0-9a-f]{10}$/);
+      assert.equal((await client.query('SELECT id FROM medicines LIMIT 1')).rowCount, 0);
+      const alerts = async () => (await client.query("SELECT id FROM alerts WHERE alert_type='low_stock'")).rowCount;
+      assert.equal((await importStock(client, parse(sample), true)).committed, true);
+      assert.equal(await alerts(), 0);
+      assert.equal((await client.query(
+        'SELECT b.id FROM batches b JOIN medicines m ON m.id=b.medicine_id JOIN suppliers s ON s.id=b.supplier_id'
+      )).rowCount, 2);
+      const low = (sample.split('\n')[0] + '\n' + first).replace('Training Tablets', 'Other Tablets');
+      await importStock(client, parse(low), true);
+      assert.equal(await alerts(), 1);
+    } finally {
+      client.release(true);
+    }
+  });
+
+test.after(async () => {
+  if (process.env.STOCK_IMPORT_TEST === '1' || process.env.STOCK_SCHEMA_TEST === '1') {
+    await require('../../medixmart-backend/src/config/db').pool.end();
+  }
+});

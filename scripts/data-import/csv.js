@@ -21,7 +21,7 @@ function validate(row, today) {
   for (const [key, max] of Object.entries(limits)) {
     if (!row[key] || row[key].length > max) errors.push(key + ': required, max ' + max + ' characters');
   }
-  if (!/^[+\d ()-]+$/.test(row.supplier_phone) || row.supplier_phone.replace(/\D/g, '').length < 7) {
+  if (row.supplier_phone && (!/^[+\d ()-]+$/.test(row.supplier_phone) || row.supplier_phone.replace(/\D/g, '').length < 7)) {
     errors.push('supplier_phone: use at least seven digits');
   }
   if (!/^\d+$/.test(row.initial_quantity) || +row.initial_quantity < 1 || +row.initial_quantity > 2147483647) {
@@ -40,7 +40,7 @@ function readRows(buffer) {
   if (text.includes('\0')) throw Error('Invalid NUL character in CSV');
   let records;
   try {
-    records = parse(text, { bom: true, skip_empty_lines: true, trim: true, info: true, relax_column_count: true });
+    records = parse(text, { bom: true, record_delimiter: ['\r\n', '\n'], skip_empty_lines: true, trim: true, info: true, relax_column_count: true });
   } catch (err) {
     throw Error('Malformed CSV near line ' + (err.lines || 1));
   }
@@ -52,7 +52,10 @@ function readRows(buffer) {
   return records.map(({ record, info }) => ({
     line: info.lines,
     fields: Object.fromEntries(header.map((key, i) => [key, record[i]?.trim() || ''])),
-    errors: record.length === header.length ? [] : ['Wrong column count']
+    errors: [
+      ...(record.length === header.length ? [] : ['Wrong column count']),
+      ...(record.some(value => /[\r\n]/.test(value)) ? ['Embedded newline in field'] : [])
+    ]
   }));
 }
 
