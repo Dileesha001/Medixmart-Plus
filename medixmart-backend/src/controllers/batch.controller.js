@@ -7,6 +7,8 @@
  * (e.g. trg_check_low_stock_after_batch_change).
  */
 const db = require('../config/db');
+const config = require('../config/environment');
+const getBusinessDate = require('../utils/businessDate');
 const { successResponse, paginatedResponse } = require('../utils/response');
 const { ValidationError, NotFoundError } = require('../utils/errors');
 
@@ -48,19 +50,6 @@ const BATCH_SELECT_COLUMNS = `
   b.created_at,
   b.updated_at
 `;
-
-/**
- * Current local calendar date (YYYY-MM-DD) in Asia/Colombo (UTC+05:30).
- * @returns {string}
- */
-const getColomboToday = () => {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Colombo',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  }).format(new Date());
-};
 
 /**
  * Parse and validate a positive integer ID (route param or query param).
@@ -185,7 +174,7 @@ const listBatches = async (req, res) => {
     );
   }
 
-  const today = getColomboToday();
+  const today = getBusinessDate();
   const conditions = [];
   const params = [];
   let paramIdx = 1;
@@ -216,8 +205,10 @@ const listBatches = async (req, res) => {
       conditions.push('b.is_active = TRUE');
       conditions.push('b.current_quantity > 0');
       conditions.push(`b.expiry_date >= $${paramIdx}::date`);
-      conditions.push(`b.expiry_date <= ($${paramIdx}::date + INTERVAL '7 months')`);
+      conditions.push(`b.expiry_date <= ($${paramIdx}::date + ($${paramIdx + 1}::int * INTERVAL '1 month'))`);
       params.push(today);
+      paramIdx++;
+      params.push(config.business.expiryWindowMonths);
       paramIdx++;
       break;
     case 'expired':
@@ -258,8 +249,9 @@ const listBatches = async (req, res) => {
   const totalRecords = parseInt(countResult.rows[0].total, 10);
 
   const todayParamIdx = paramIdx;
-  const limitParamIdx = paramIdx + 1;
-  const offsetParamIdx = paramIdx + 2;
+  const monthsParamIdx = paramIdx + 1;
+  const limitParamIdx = paramIdx + 2;
+  const offsetParamIdx = paramIdx + 3;
 
   const dataQuery = `
     SELECT
@@ -269,7 +261,7 @@ const listBatches = async (req, res) => {
         WHEN b.is_active = FALSE THEN 'inactive'
         WHEN b.current_quantity = 0 THEN 'depleted'
         WHEN b.expiry_date < $${todayParamIdx}::date THEN 'expired'
-        WHEN b.expiry_date <= ($${todayParamIdx}::date + INTERVAL '7 months') THEN 'expiring_soon'
+        WHEN b.expiry_date <= ($${todayParamIdx}::date + ($${monthsParamIdx}::int * INTERVAL '1 month')) THEN 'expiring_soon'
         ELSE 'valid'
       END AS expiry_status
     FROM batches b
@@ -280,7 +272,7 @@ const listBatches = async (req, res) => {
     LIMIT $${limitParamIdx} OFFSET $${offsetParamIdx}
   `;
 
-  const dataResult = await db.query(dataQuery, [...params, today, limitNum, offset]);
+  const dataResult = await db.query(dataQuery, [...params, today, config.business.expiryWindowMonths, limitNum, offset]);
 
   return paginatedResponse(res, dataResult.rows, {
     page: pageNum,
@@ -297,7 +289,7 @@ const listBatches = async (req, res) => {
  */
 const listExpiringBatches = async (req, res) => {
   const {
-    months = 7,
+    months = config.business.expiryWindowMonths,
     supplier_id,
     include_expired,
     group_by
@@ -325,7 +317,7 @@ const listExpiringBatches = async (req, res) => {
     ]);
   }
 
-  const today = getColomboToday();
+  const today = getBusinessDate();
   const params = [today, monthsAhead];
   const conditions = [
     'b.is_active = TRUE',
@@ -419,7 +411,7 @@ const listExpiringBatches = async (req, res) => {
  */
 const getBatchById = async (req, res) => {
   const id = parsePositiveInt(req.params.id, 'id');
-  const today = getColomboToday();
+  const today = getBusinessDate();
 
   const queryText = `
     SELECT
@@ -429,7 +421,7 @@ const getBatchById = async (req, res) => {
         WHEN b.is_active = FALSE THEN 'inactive'
         WHEN b.current_quantity = 0 THEN 'depleted'
         WHEN b.expiry_date < $2::date THEN 'expired'
-        WHEN b.expiry_date <= ($2::date + INTERVAL '7 months') THEN 'expiring_soon'
+        WHEN b.expiry_date <= ($2::date + ($3::int * INTERVAL '1 month')) THEN 'expiring_soon'
         ELSE 'valid'
       END AS expiry_status
     FROM batches b
@@ -438,7 +430,7 @@ const getBatchById = async (req, res) => {
     WHERE b.id = $1
   `;
 
-  const result = await db.query(queryText, [id, today]);
+  const result = await db.query(queryText, [id, today, config.business.expiryWindowMonths]);
 
   if (result.rows.length === 0) {
     throw new NotFoundError(`Batch with ID '${id}' was not found.`);
@@ -528,7 +520,7 @@ const createBatch = async (req, res) => {
   }
 
   // Validate received_date and expiry_date (Asia/Colombo calendar date rules)
-  const today = getColomboToday();
+  const today = getBusinessDate();
 
   const receivedCheck = validateIsoDate(received_date, 'Received date');
   if (!receivedCheck.valid) {

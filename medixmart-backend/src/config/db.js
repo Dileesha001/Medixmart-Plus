@@ -5,7 +5,11 @@
 const { Pool } = require('pg');
 const config = require('./environment');
 
-const pool = new Pool(config.db);
+const pool = new Pool({
+  ...config.db,
+  // PostgreSQL applies this at startup to every physical pool connection.
+  options: `-c timezone=${config.business.timezone}`
+});
 
 // Pool error handling (idle client unexpected error)
 pool.on('error', (err) => {

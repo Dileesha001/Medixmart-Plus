@@ -39,18 +39,22 @@ const batches = [
   { id: 502, medicine_id: 5, batch_number: 'B-ED-DEP', current_quantity: 0, expiry_date: '2027-12-01', is_active: true }
 ];
 
-function computeStockFields(sql, medicineId) {
+function computeStockFields(sql, medicineId, params) {
+  const dateMatch = sql.match(/b\.expiry_date >= \$(\d+)/);
+  assert.ok(dateMatch, 'SQL must compare expiry against a business-date parameter');
+  const businessDate = params[Number(dateMatch[1]) - 1];
+  assert.match(businessDate, /^\d{4}-\d{2}-\d{2}$/);
   // Confirm SQL implements: has_expired AND available_stock = 0 (not bare BOOL_OR)
   assert.ok(
-    sql.includes('COALESCE(BOOL_OR(b.expiry_date < CURRENT_DATE), FALSE)'),
-    'SQL must check BOOL_OR(b.expiry_date < CURRENT_DATE)'
+    /COALESCE\(BOOL_OR\(b\.expiry_date < \$\d+\), FALSE\)/.test(sql),
+    'SQL must check expired batches against the business date'
   );
   assert.ok(
-    sql.includes('AND COALESCE(SUM(b.current_quantity) FILTER (WHERE b.expiry_date >= CURRENT_DATE), 0) = 0'),
+    /AND COALESCE\(SUM\(b\.current_quantity\) FILTER \(WHERE b\.expiry_date >= \$\d+\), 0\) = 0/.test(sql),
     'SQL must require available_stock = 0 for is_expired_hold'
   );
   assert.ok(
-    sql.includes('COALESCE(SUM(b.current_quantity) FILTER (WHERE b.expiry_date >= CURRENT_DATE), 0)::int AS available_stock'),
+    /COALESCE\(SUM\(b\.current_quantity\) FILTER \(WHERE b\.expiry_date >= \$\d+\), 0\)::int AS available_stock/.test(sql),
     'SQL must preserve available_stock calculation'
   );
 
@@ -59,10 +63,10 @@ function computeStockFields(sql, medicineId) {
     (b) => b.medicine_id === medicineId && b.is_active === true && b.current_quantity > 0
   );
   const valid = activeStocked
-    .filter((b) => b.expiry_date >= TODAY)
+    .filter((b) => b.expiry_date >= businessDate)
     .sort((a, b) => a.expiry_date.localeCompare(b.expiry_date) || a.id - b.id);
   const availableStock = valid.reduce((sum, b) => sum + b.current_quantity, 0);
-  const hasExpired = activeStocked.some((b) => b.expiry_date < TODAY);
+  const hasExpired = activeStocked.some((b) => b.expiry_date < businessDate);
   const isExpiredHold = hasExpired && availableStock === 0;
 
   return {
@@ -89,16 +93,16 @@ const fakeDb = {
     if (sql.includes('COUNT(*)')) {
       return { rows: [{ total: String(medicines.length) }] };
     }
-    if (sql.includes('WHERE m.id = $1')) {
-      const m = medicines.find((x) => x.id === Number(params[0]));
+    if (sql.includes('WHERE m.id = $2')) {
+      const m = medicines.find((x) => x.id === Number(params[1]));
       if (!m) return { rows: [] };
       const cat = categories.find((c) => c.id === m.category_id);
-      return { rows: [{ ...m, category_name: cat ? cat.name : null, ...computeStockFields(sql, m.id) }] };
+        return { rows: [{ ...m, category_name: cat ? cat.name : null, ...computeStockFields(sql, m.id, params) }] };
     }
     return {
       rows: medicines.map((m) => {
         const cat = categories.find((c) => c.id === m.category_id);
-        return { ...m, category_name: cat ? cat.name : null, ...computeStockFields(sql, m.id) };
+        return { ...m, category_name: cat ? cat.name : null, ...computeStockFields(sql, m.id, params) };
       })
     };
   }
@@ -107,6 +111,7 @@ const fakeDb = {
 const origLoad = Module._load;
 Module._load = function (req, parent, isMain) {
   if (req === '../config/db') return fakeDb;
+  if (req === '../config/environment') return { business: { timezone: 'Asia/Colombo' } };
   return origLoad.call(this, req, parent, isMain);
 };
 

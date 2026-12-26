@@ -59,6 +59,7 @@ const db = {
 const originalLoad = Module._load;
 Module._load = function (request, parent, isMain) {
   if (request === '../config/db') return db;
+  if (request === '../config/environment') return { business: { timezone: 'Asia/Colombo', expiryWindowMonths: 3 } };
   return originalLoad.call(this, request, parent, isMain);
 };
 const controller = require(path.resolve(__dirname, '../../src/controllers/batch.controller'));
@@ -128,6 +129,14 @@ async function run() {
   assert.strictEqual(listRes.statusCode, 200);
   assertDateStrings(listRes.body.data[0]);
   assertDateFormattingSql(calls.find((call) => call.sql.includes('FROM batches b') && call.sql.includes('LIMIT')));
+  const listQuery = calls.find((call) => call.sql.includes('FROM batches b') && call.sql.includes('LIMIT'));
+  assert.match(listQuery.sql, /INTERVAL '1 month'/);
+  assert.ok(listQuery.params.includes(3), 'Batch list should use configured expiry window');
+  calls = [];
+  await controller.listBatches({ query: { status: 'expiring_soon' } }, response());
+  const expiringListQuery = calls.find((call) => call.sql.includes('LIMIT'));
+  assert.ok(expiringListQuery.params.includes(3), 'expiring_soon list filter should use configured window');
+  assert.match(expiringListQuery.sql, /b\.expiry_date <= \(\$\d+::date \+ \(\$\d+::int \* INTERVAL '1 month'\)\)/);
   console.log('[PASS] GET /api/batches returns date-only strings and formats both SQL fields');
 
   calls = [];
@@ -136,6 +145,16 @@ async function run() {
   assert.strictEqual(expiringRes.statusCode, 200);
   assertDateStrings(expiringRes.body.data[0]);
   assertDateFormattingSql(calls[0]);
+  assert.strictEqual(calls[0].params[1], 3, 'Default expiring endpoint uses configured window');
+  calls = [];
+  await controller.listExpiringBatches({ query: { months: '5' } }, response());
+  assert.strictEqual(calls[0].params[1], 5, 'Expiring endpoint should honor explicit months override');
+  for (const months of ['0', '37', 'abc']) {
+    await assert.rejects(
+      controller.listExpiringBatches({ query: { months } }, response()),
+      (error) => error.name === 'ValidationError'
+    );
+  }
   console.log('[PASS] GET /api/batches/expiring returns date-only strings and formats both SQL fields');
 
   calls = [];
@@ -144,6 +163,8 @@ async function run() {
   assert.strictEqual(detailRes.statusCode, 200);
   assertDateStrings(detailRes.body.data);
   assertDateFormattingSql(calls[0]);
+  assert.match(calls[0].sql, /INTERVAL '1 month'/);
+  assert.strictEqual(calls[0].params[2], 3, 'Detail status should use configured expiry window');
   console.log('[PASS] GET /api/batches/:id returns date-only strings and formats both SQL fields');
 
   calls = [];

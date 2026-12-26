@@ -3,6 +3,7 @@
  * Manages medicine catalogue search, retrieval, creation, updates, and soft-deactivation.
  */
 const db = require('../config/db');
+const getBusinessDate = require('../utils/businessDate');
 const { successResponse, paginatedResponse } = require('../utils/response');
 const { ValidationError, NotFoundError } = require('../utils/errors');
 
@@ -13,14 +14,14 @@ const MEDICINE_STOCK_SELECT = `
       COALESCE(bs.is_expired_hold, FALSE) AS is_expired_hold
 `;
 
-const MEDICINE_STOCK_JOINS = `
+const MEDICINE_STOCK_JOINS = (businessDateParam) => `
     LEFT JOIN (
       SELECT
         b.medicine_id,
-        COALESCE(SUM(b.current_quantity) FILTER (WHERE b.expiry_date >= CURRENT_DATE), 0)::int AS available_stock,
+        COALESCE(SUM(b.current_quantity) FILTER (WHERE b.expiry_date >= $${businessDateParam}), 0)::int AS available_stock,
         (
-          COALESCE(BOOL_OR(b.expiry_date < CURRENT_DATE), FALSE)
-          AND COALESCE(SUM(b.current_quantity) FILTER (WHERE b.expiry_date >= CURRENT_DATE), 0) = 0
+          COALESCE(BOOL_OR(b.expiry_date < $${businessDateParam}), FALSE)
+          AND COALESCE(SUM(b.current_quantity) FILTER (WHERE b.expiry_date >= $${businessDateParam}), 0) = 0
         ) AS is_expired_hold
       FROM batches b
       WHERE b.is_active = TRUE
@@ -35,7 +36,7 @@ const MEDICINE_STOCK_JOINS = `
       WHERE b.medicine_id = m.id
         AND b.is_active = TRUE
         AND b.current_quantity > 0
-        AND b.expiry_date >= CURRENT_DATE
+        AND b.expiry_date >= $${businessDateParam}
       ORDER BY b.expiry_date ASC, b.id ASC
       LIMIT 1
     ) fefo ON TRUE
@@ -60,6 +61,7 @@ const listMedicines = async (req, res) => {
   const pageNum = Math.max(1, parseInt(page, 10) || 1);
   const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
   const offset = (pageNum - 1) * limitNum;
+  const businessDate = getBusinessDate();
 
   // Allowed sort columns whitelist against SQL injection
   const allowedSortCols = {
@@ -133,14 +135,13 @@ const listMedicines = async (req, res) => {
       ${MEDICINE_STOCK_SELECT}
     FROM medicines m
     LEFT JOIN categories c ON m.category_id = c.id
-    ${MEDICINE_STOCK_JOINS}
+    ${MEDICINE_STOCK_JOINS(paramIdx)}
     ${whereClause}
     ORDER BY ${sortCol} ${sortDir}
-    LIMIT $${paramIdx} OFFSET $${paramIdx + 1}
+    LIMIT $${paramIdx + 1} OFFSET $${paramIdx + 2}
   `;
 
-  params.push(limitNum, offset);
-  const dataResult = await db.query(dataQuery, params);
+  const dataResult = await db.query(dataQuery, [...params, businessDate, limitNum, offset]);
 
   return paginatedResponse(res, dataResult.rows, {
     page: pageNum,
@@ -156,6 +157,7 @@ const listMedicines = async (req, res) => {
  */
 const getMedicineById = async (req, res) => {
   const { id } = req.params;
+  const businessDate = getBusinessDate();
 
   const queryText = `
     SELECT 
@@ -176,11 +178,11 @@ const getMedicineById = async (req, res) => {
       ${MEDICINE_STOCK_SELECT}
     FROM medicines m
     LEFT JOIN categories c ON m.category_id = c.id
-    ${MEDICINE_STOCK_JOINS}
-    WHERE m.id = $1
+    ${MEDICINE_STOCK_JOINS(1)}
+    WHERE m.id = $2
   `;
 
-  const result = await db.query(queryText, [id]);
+  const result = await db.query(queryText, [businessDate, id]);
 
   if (result.rows.length === 0) {
     throw new NotFoundError(`Medicine with ID '${id}' was not found.`);

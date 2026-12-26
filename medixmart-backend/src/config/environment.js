@@ -26,6 +26,13 @@ if (missing.length > 0) {
   throw new Error(errorMessage);
 }
 
+const businessTimezone = process.env.TIMEZONE || 'Asia/Colombo';
+try {
+  new Intl.DateTimeFormat('en-US', { timeZone: businessTimezone });
+} catch (_) {
+  throw new Error(`[FATAL] Invalid TIMEZONE value '${businessTimezone}'. Use a valid IANA timezone.`);
+}
+
 const config = {
   env: process.env.NODE_ENV || 'development',
   isProduction: process.env.NODE_ENV === 'production',
@@ -53,7 +60,7 @@ const config = {
   },
   
   business: {
-    timezone: process.env.TIMEZONE || 'Asia/Colombo',
+    timezone: businessTimezone,
     expiryWindowMonths: parseInt(process.env.EXPIRY_WINDOW_MONTHS, 10) || 7
   },
   
