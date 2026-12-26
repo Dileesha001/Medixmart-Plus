@@ -6,7 +6,9 @@ const assert = require('assert');
 const Module = require('module');
 const path = require('path');
 
-const calls = [];
+let calls = [];
+let failureMode = null;
+let activeClient = null;
 const dateRows = {
   received_date: '2026-01-01',
   expiry_date: '2027-01-01'
@@ -18,19 +20,38 @@ const timezoneEdgeDates = {
   expiry_date: new Date('2027-01-01T00:00:00.000Z')
 };
 const db = {
+  getClient: async () => {
+    activeClient = {
+      released: false,
+      releaseCount: 0,
+      query: async (sql, params = []) => {
+        calls.push({ sql, params, client: activeClient });
+        if (sql === 'ROLLBACK' && failureMode && failureMode.rollbackError) {
+          throw failureMode.rollbackError;
+        }
+        if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') return { rows: [] };
+        if (sql.includes('FROM medicines')) {
+          if (failureMode === 'medicine') return { rows: [] };
+          return { rows: [{ id: 1, name: 'Medicine', is_active: true }] };
+        }
+        if (sql.includes('FROM suppliers')) {
+          if (failureMode === 'supplier') return { rows: [] };
+          return { rows: [{ id: 2, name: 'Supplier', is_active: true }] };
+        }
+        if (sql.includes('INSERT INTO batches')) {
+          if (failureMode && failureMode.kind === 'insert') throw failureMode.error;
+          assert.strictEqual(timezoneEdgeDates.received_date.toISOString(), '2026-01-01T00:00:00.000Z');
+          return { rows: [{ id: 9, medicine_id: 1, supplier_id: 2, batch_number: 'B-9', initial_quantity: 5, current_quantity: 5, purchase_price: '1.00', selling_price: '2.00', ...dateRows, is_active: true, created_at: 'created', updated_at: 'updated' }] };
+        }
+        throw new Error(`Unexpected client query: ${sql}`);
+      },
+      release() { this.releaseCount += 1; this.released = true; }
+    };
+    return activeClient;
+  },
   query: async (sql, params = []) => {
-    calls.push({ sql, params });
+    calls.push({ sql, params, client: null });
     if (sql.includes('COUNT(*)')) return { rows: [{ total: '1' }] };
-    if (sql.includes('SELECT id, name, is_active FROM medicines')) {
-      return { rows: [{ id: 1, name: 'Medicine', is_active: true }] };
-    }
-    if (sql.includes('SELECT id, name, is_active FROM suppliers')) {
-      return { rows: [{ id: 2, name: 'Supplier', is_active: true }] };
-    }
-    if (sql.includes('INSERT INTO batches')) {
-      assert.strictEqual(timezoneEdgeDates.received_date.toISOString(), '2026-01-01T00:00:00.000Z');
-      return { rows: [{ id: 9, medicine_id: 1, supplier_id: 2, batch_number: 'B-9', initial_quantity: 5, current_quantity: 5, purchase_price: '1.00', selling_price: '2.00', ...dateRows, is_active: true, created_at: 'created', updated_at: 'updated' }] };
-    }
     return { rows: [{ id: 9, medicine_id: 1, supplier_id: 2, batch_number: 'B-9', current_quantity: 5, estimated_return_value: '5.00', supplier_name: 'Supplier', ...dateRows }] };
   }
 };
@@ -57,10 +78,51 @@ function assertDateFormattingSql(call) {
   assert.match(call.sql, /TO_CHAR\(\s*(?:b\.)?expiry_date,\s*'YYYY-MM-DD'\)\s+AS\s+expiry_date/i);
 }
 
+const validCreateRequest = { body: { medicine_id: 1, supplier_id: 2, batch_number: 'B-9', initial_quantity: 5, purchase_price: '1.00', selling_price: '2.00', received_date: '2026-01-01', expiry_date: '2027-01-01' } };
+
+async function expectCreateFailure(mode, expectedField, originalError = null) {
+  calls = [];
+  failureMode = typeof mode === 'object'
+    ? mode
+    : mode === 'insert'
+      ? { kind: 'insert', error: originalError }
+      : mode;
+  const failureKind = typeof failureMode === 'object' ? failureMode.kind : failureMode;
+  const expected = failureKind === 'insert' ? failureMode.error : null;
+  let caught;
+  try {
+    await controller.createBatch(validCreateRequest, response());
+  } catch (error) {
+    caught = error;
+  }
+  if (expected) assert.strictEqual(caught, expected, 'The original insert error must be rethrown');
+  else {
+    assert.strictEqual(caught.name, 'ValidationError');
+    assert.ok(caught.details.some((detail) => detail.field === expectedField));
+  }
+  const labels = calls.map((call) => {
+    if (call.sql === 'BEGIN' || call.sql === 'COMMIT' || call.sql === 'ROLLBACK') return call.sql;
+    if (call.sql.includes('FROM medicines')) return 'MEDICINE';
+    if (call.sql.includes('FROM suppliers')) return 'SUPPLIER';
+    if (call.sql.includes('INSERT INTO batches')) return 'INSERT';
+    return 'UNKNOWN';
+  });
+  const expectedLabels = failureKind === 'medicine'
+    ? ['BEGIN', 'MEDICINE', 'ROLLBACK']
+    : failureKind === 'supplier'
+      ? ['BEGIN', 'MEDICINE', 'SUPPLIER', 'ROLLBACK']
+      : ['BEGIN', 'MEDICINE', 'SUPPLIER', 'INSERT', 'ROLLBACK'];
+  assert.deepStrictEqual(labels, expectedLabels);
+  assert.strictEqual(activeClient.released, true);
+  assert.strictEqual(activeClient.releaseCount, 1, 'client.release() must be called exactly once');
+  assert.ok(calls.every((call) => call.client === activeClient), 'All transaction queries must use one client');
+  failureMode = null;
+}
+
 async function run() {
   console.log('Starting batch date-format controller tests');
 
-  calls.length = 0;
+  calls = [];
   const listRes = response();
   await controller.listBatches({ query: {} }, listRes);
   assert.strictEqual(listRes.statusCode, 200);
@@ -68,7 +130,7 @@ async function run() {
   assertDateFormattingSql(calls.find((call) => call.sql.includes('FROM batches b') && call.sql.includes('LIMIT')));
   console.log('[PASS] GET /api/batches returns date-only strings and formats both SQL fields');
 
-  calls.length = 0;
+  calls = [];
   const expiringRes = response();
   await controller.listExpiringBatches({ query: {} }, expiringRes);
   assert.strictEqual(expiringRes.statusCode, 200);
@@ -76,7 +138,7 @@ async function run() {
   assertDateFormattingSql(calls[0]);
   console.log('[PASS] GET /api/batches/expiring returns date-only strings and formats both SQL fields');
 
-  calls.length = 0;
+  calls = [];
   const detailRes = response();
   await controller.getBatchById({ params: { id: '9' } }, detailRes);
   assert.strictEqual(detailRes.statusCode, 200);
@@ -84,14 +146,32 @@ async function run() {
   assertDateFormattingSql(calls[0]);
   console.log('[PASS] GET /api/batches/:id returns date-only strings and formats both SQL fields');
 
-  calls.length = 0;
+  calls = [];
+  failureMode = null;
   const createRes = response();
-  await controller.createBatch({ body: { medicine_id: 1, supplier_id: 2, batch_number: 'B-9', initial_quantity: 5, purchase_price: '1.00', selling_price: '2.00', received_date: '2026-01-01', expiry_date: '2027-01-01' } }, createRes);
+  await controller.createBatch(validCreateRequest, createRes);
   assert.strictEqual(createRes.statusCode, 201);
   assertDateStrings(createRes.body.data);
-  assertDateFormattingSql(calls.find((call) => call.sql.includes('INSERT INTO batches')));
+  const insertCall = calls.find((call) => call.sql.includes('INSERT INTO batches'));
+  assertDateFormattingSql(insertCall);
   assert.deepStrictEqual(Object.keys(createRes.body.data).sort(), ['batch_number', 'created_at', 'current_quantity', 'expiry_date', 'id', 'initial_quantity', 'is_active', 'medicine_id', 'purchase_price', 'received_date', 'selling_price', 'supplier_id', 'updated_at'].sort());
-  console.log('[PASS] POST /api/batches preserves its direct created-batch response structure and formats dates');
+  assert.deepStrictEqual(calls.map((call) => call.sql === 'BEGIN' || call.sql === 'COMMIT' ? call.sql : call.sql.includes('FROM medicines') ? 'MEDICINE' : call.sql.includes('FROM suppliers') ? 'SUPPLIER' : call.sql.includes('INSERT INTO batches') ? 'INSERT' : 'UNKNOWN'), ['BEGIN', 'MEDICINE', 'SUPPLIER', 'INSERT', 'COMMIT']);
+  assert.ok(calls.every((call) => call.client === activeClient), 'All createBatch queries must use the same client');
+  assert.strictEqual(activeClient.released, true);
+  assert.strictEqual(activeClient.releaseCount, 1, 'client.release() must be called exactly once after success');
+  console.log('[PASS] POST /api/batches preserves response and date formatting; uses one client in transaction order and releases it');
+
+  await expectCreateFailure('medicine', 'medicine_id');
+  console.log('[PASS] Medicine validation failure rolls back, releases client, and preserves ValidationError');
+  await expectCreateFailure('supplier', 'supplier_id');
+  console.log('[PASS] Supplier validation failure rolls back, releases client, and preserves ValidationError');
+  const insertError = new Error('insert failed');
+  await expectCreateFailure('insert', null, insertError);
+  console.log('[PASS] Insert failure rolls back, releases client, and rethrows the original error');
+  const rollbackInsertError = new Error('original insert failed');
+  const rollbackError = new Error('rollback failed');
+  await expectCreateFailure({ kind: 'insert', error: rollbackInsertError, rollbackError }, null);
+  console.log('[PASS] Original insert error is preserved when rollback also fails; client releases exactly once');
 
   console.log('All batch date-format controller tests passed');
 }

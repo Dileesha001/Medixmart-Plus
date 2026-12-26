@@ -550,38 +550,6 @@ const createBatch = async (req, res) => {
     throw new ValidationError('Invalid batch details provided.', errors);
   }
 
-  // Verify referenced medicine exists and is active
-  const medRes = await db.query(
-    'SELECT id, name, is_active FROM medicines WHERE id = $1',
-    [parsedMedicineId]
-  );
-  if (medRes.rows.length === 0) {
-    throw new ValidationError(`Medicine with ID '${parsedMedicineId}' does not exist.`, [
-      { field: 'medicine_id', message: 'Medicine not found.' }
-    ]);
-  }
-  if (!medRes.rows[0].is_active) {
-    throw new ValidationError(`Medicine '${medRes.rows[0].name}' is inactive and cannot receive new stock.`, [
-      { field: 'medicine_id', message: 'Cannot receive stock for an inactive medicine.' }
-    ]);
-  }
-
-  // Verify referenced supplier exists and is active
-  const supRes = await db.query(
-    'SELECT id, name, is_active FROM suppliers WHERE id = $1',
-    [parsedSupplierId]
-  );
-  if (supRes.rows.length === 0) {
-    throw new ValidationError(`Supplier with ID '${parsedSupplierId}' does not exist.`, [
-      { field: 'supplier_id', message: 'Supplier not found.' }
-    ]);
-  }
-  if (!supRes.rows[0].is_active) {
-    throw new ValidationError(`Supplier '${supRes.rows[0].name}' is inactive and cannot be used for new stock.`, [
-      { field: 'supplier_id', message: 'Cannot receive stock from an inactive supplier.' }
-    ]);
-  }
-
   // Insert batch; current_quantity initializes to initial_quantity.
   // Unique constraint uq_medicine_batch (medicine_id, batch_number) is mapped
   // by global error middleware to 409 DUPLICATE_ENTRY.
@@ -626,8 +594,61 @@ const createBatch = async (req, res) => {
     expiryCheck.value
   ];
 
-  const insertResult = await db.query(insertQuery, values);
-  const created = insertResult.rows[0];
+  const client = await db.getClient();
+  let transactionStarted = false;
+  let created;
+  try {
+    await client.query('BEGIN');
+    transactionStarted = true;
+
+    // Verify referenced medicine exists and is active within this transaction.
+    const medRes = await client.query(
+      'SELECT id, name, is_active FROM medicines WHERE id = $1',
+      [parsedMedicineId]
+    );
+    if (medRes.rows.length === 0) {
+      throw new ValidationError(`Medicine with ID '${parsedMedicineId}' does not exist.`, [
+        { field: 'medicine_id', message: 'Medicine not found.' }
+      ]);
+    }
+    if (!medRes.rows[0].is_active) {
+      throw new ValidationError(`Medicine '${medRes.rows[0].name}' is inactive and cannot receive new stock.`, [
+        { field: 'medicine_id', message: 'Cannot receive stock for an inactive medicine.' }
+      ]);
+    }
+
+    // Verify referenced supplier exists and is active within this transaction.
+    const supRes = await client.query(
+      'SELECT id, name, is_active FROM suppliers WHERE id = $1',
+      [parsedSupplierId]
+    );
+    if (supRes.rows.length === 0) {
+      throw new ValidationError(`Supplier with ID '${parsedSupplierId}' does not exist.`, [
+        { field: 'supplier_id', message: 'Supplier not found.' }
+      ]);
+    }
+    if (!supRes.rows[0].is_active) {
+      throw new ValidationError(`Supplier '${supRes.rows[0].name}' is inactive and cannot be used for new stock.`, [
+        { field: 'supplier_id', message: 'Cannot receive stock from an inactive supplier.' }
+      ]);
+    }
+
+    const insertResult = await client.query(insertQuery, values);
+    created = insertResult.rows[0];
+    await client.query('COMMIT');
+    transactionStarted = false;
+  } catch (error) {
+    if (transactionStarted) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (_) {
+        // Preserve and rethrow the original transaction error.
+      }
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
 
   // Return batch directly in data so Flutter reads response.data.id
   return successResponse(
