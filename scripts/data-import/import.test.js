@@ -130,7 +130,7 @@ test('failed import frees its report path before pool shutdown and protects exis
 });
 
 // Run only in a fresh, disposable database with migrations already applied.
-test('real batch foreign keys and low-stock triggers see the final opening balance',
+test('real schema verifies alerts, search, FEFO receipt and balances after re-import',
   { skip: process.env.STOCK_SCHEMA_TEST !== '1' }, async () => {
     const db = require('../../medixmart-backend/src/config/db');
     const client = await db.getClient();
@@ -147,6 +147,35 @@ test('real batch foreign keys and low-stock triggers see the final opening balan
       const low = (sample.split('\n')[0] + '\n' + first).replace('Training Tablets', 'Other Tablets');
       await importStock(client, parse(low), true);
       assert.equal(await alerts(), 1);
+
+      const { listMedicines } = require('../../medixmart-backend/src/controllers/medicine.controller');
+      const { createSale, getSaleById } = require('../../medixmart-backend/src/services/sale.service');
+      const response = await listMedicines({ query: { search: 'Training Tablets' } }, {
+        status(code) { assert.equal(code, 200); return this; },
+        json(body) { return body; }
+      });
+      assert.equal(response.data.length, 1);
+      const medicineId = response.data[0].id;
+      const balances = async () => (await client.query(
+        'SELECT batch_number, initial_quantity, current_quantity FROM batches WHERE medicine_id=$1 ORDER BY batch_number',
+        [medicineId]
+      )).rows.map(b => [b.batch_number, b.initial_quantity, b.current_quantity]);
+      assert.deepEqual(await balances(), [['TRAIN-A', 10, 10], ['TRAIN-B', 20, 20]]);
+
+      const cashier = await client.query(
+        "INSERT INTO users (username, password_hash, role) VALUES ('csv_fixture', 'disabled', 'pharmacist') RETURNING id"
+      );
+      const result = await createSale({
+        payment_type: 'cash', items: [{ medicine_id: medicineId, quantity: 15 }]
+      }, cashier.rows[0].id);
+      const receipt = await getSaleById(result.sale.id);
+      assert.equal(Number(receipt.sale.total_amount), 300);
+      assert.deepEqual(receipt.items.map(i => [i.batch_number, i.quantity]).sort(),
+        [['TRAIN-A', 10], ['TRAIN-B', 5]]);
+      const remaining = [['TRAIN-A', 10, 0], ['TRAIN-B', 20, 15]];
+      assert.deepEqual(await balances(), remaining);
+      assert.equal((await importStock(client, parse(sample), true)).skipped, 2);
+      assert.deepEqual(await balances(), remaining);
     } finally {
       client.release(true);
     }
