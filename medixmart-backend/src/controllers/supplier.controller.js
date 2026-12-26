@@ -9,6 +9,7 @@ const { ValidationError, NotFoundError } = require('../utils/errors');
 
 const PHONE_ALLOWED_PATTERN = /^[+\d\s\-()]+$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAX_SUPPLIER_ID = 2147483647;
 
 const SUPPLIER_COLUMNS = `
   id,
@@ -28,13 +29,14 @@ const SUPPLIER_COLUMNS = `
  * @returns {number}
  */
 const parseSupplierId = (rawId) => {
-  if (!/^\d+$/.test(String(rawId || ''))) {
+  const rawValue = String(rawId === undefined || rawId === null ? '' : rawId);
+  if (!/^\d+$/.test(rawValue)) {
     throw new ValidationError('Supplier ID must be a valid positive integer.', [
       { field: 'id', message: 'Invalid supplier ID format.' }
     ]);
   }
-  const parsed = parseInt(rawId, 10);
-  if (parsed <= 0) {
+  const parsed = Number(rawValue);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > MAX_SUPPLIER_ID) {
     throw new ValidationError('Supplier ID must be a valid positive integer.', [
       { field: 'id', message: 'Supplier ID must be greater than zero.' }
     ]);
@@ -151,7 +153,9 @@ const listSuppliers = async (req, res) => {
     name: 'name',
     created_at: 'created_at'
   };
-  const sortCol = allowedSortCols[sortBy] || 'name';
+  const sortCol = Object.prototype.hasOwnProperty.call(allowedSortCols, sortBy)
+    ? allowedSortCols[sortBy]
+    : 'name';
   const sortDir = String(sortOrder).toLowerCase() === 'desc' ? 'DESC' : 'ASC';
 
   const conditions = [];
