@@ -59,3 +59,19 @@ low-stock triggers. Dispose of the test database afterwards.
 Batches are inserted together so stock triggers see each medicine's opening total.
 An unfinished report created by the current run is removed on a best-effort basis.
 An existing report is never overwritten. Errors identify the operation and error code.
+
+### Opening-stock reconciliation
+
+The disposable schema test uses the sample CSV and backend services. Search for
+Training Tablets should return one medicine. A cash sale of 15 units at 20.00
+should reopen with a total of 300.00 and the following batch allocations.
+
+| Batch | Opening | Sold | Remaining | After CSV retry |
+| --- | ---: | ---: | ---: | ---: |
+| TRAIN-A | 10 | 10 | 0 | 0 |
+| TRAIN-B | 20 | 5 | 15 | 15 |
+
+The earlier expiry is used first. Both CSV rows must be skipped on retry.
+For the joint staging check, compare these balances before receiving another
+batch. Record the new batch number and quantity, then verify that only the new
+batch adds stock and the original receipt still shows the same allocations.
