@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import '../../config/app_assets.dart';
@@ -17,6 +18,7 @@ import '../../providers/pos_provider.dart';
 import '../../providers/staff_user_provider.dart';
 import '../../providers/supplier_provider.dart';
 import '../../utils/formatters.dart';
+import '../../utils/keyboard_shortcuts.dart';
 import '../../widgets/alert_feed_item.dart';
 import '../../widgets/brand_emblem.dart';
 import '../../widgets/daily_sales_bar.dart';
@@ -26,6 +28,8 @@ import '../../widgets/mm_button.dart';
 import '../../widgets/mm_feedback_states.dart';
 import '../../widgets/mm_pending_request_guard.dart';
 import '../../widgets/mm_server_status_banner.dart';
+import '../../widgets/mm_shortcut_widgets.dart';
+import '../../widgets/mm_shortcuts_overlay_dialog.dart';
 import '../../widgets/pos_search_bar.dart';
 import '../../widgets/sidebar_nav_item.dart';
 import '../administration/staff_security_screen.dart';
@@ -57,14 +61,19 @@ class AdminDashboardScreen extends StatefulWidget {
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   late final TextEditingController _searchController;
+  final FocusNode _dashboardSearchFocusNode = FocusNode();
+  final MmShortcutController _shortcutController = MmShortcutController();
   DashboardProvider? _dashboardProvider;
   bool _pendingOpenAddMedicine = false;
   bool _dashboardSyncQueued = false;
+  bool _isShortcutsOverlayOpen = false;
+  bool _pendingSlashFocus = false;
 
   @override
   void initState() {
     super.initState();
     _searchController = TextEditingController();
+    HardwareKeyboard.instance.addHandler(_handleDesktopKeyEvent);
   }
 
   @override
@@ -163,9 +172,220 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleDesktopKeyEvent);
     _dashboardProvider?.stopAutoRefresh();
+    _shortcutController.dispose();
     _searchController.dispose();
+    _dashboardSearchFocusNode.dispose();
     super.dispose();
+  }
+
+  bool _isAdminSession() {
+    return context.read<AuthProvider?>()?.user?.isAdmin == true;
+  }
+
+  Future<void> _openShortcutsOverlay() async {
+    if (!mounted || _isShortcutsOverlayOpen) return;
+    final previousFocus = FocusManager.instance.primaryFocus;
+    setState(() => _isShortcutsOverlayOpen = true);
+    try {
+      await showMmShortcutsOverlayDialog(
+        context,
+        isAdmin: _isAdminSession(),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isShortcutsOverlayOpen = false);
+        if (previousFocus != null && previousFocus.canRequestFocus) {
+          previousFocus.requestFocus();
+        }
+      }
+    }
+  }
+
+  void _handleActiveWorkspaceRefresh() {
+    if (_readCriticalMutationPending()) {
+      _showWorkflowFeedback(
+        context,
+        'Please wait for the current request to complete.',
+      );
+      return;
+    }
+    if (_shortcutController.triggerRefresh()) return;
+    final navId = context.read<DashboardProvider>().selectedNavId;
+    if (navId == 'dashboard') {
+      unawaited(_handleManualRefresh());
+    }
+  }
+
+  bool _handleDesktopKeyEvent(KeyEvent event) {
+    if (!mounted) return false;
+
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isCurrent) {
+      _pendingSlashFocus = false;
+      return false;
+    }
+
+    if (event is KeyUpEvent) {
+      if (_pendingSlashFocus &&
+          event.logicalKey == LogicalKeyboardKey.slash) {
+        _pendingSlashFocus = false;
+        if (!isEditingTextFocus()) {
+          return _focusActiveSearch();
+        }
+      }
+      return false;
+    }
+
+    if (event is KeyRepeatEvent) {
+      if (_pendingSlashFocus &&
+          event.logicalKey == LogicalKeyboardKey.slash) {
+        return true;
+      }
+      return false;
+    }
+
+    if (event is! KeyDownEvent) return false;
+
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.slash) {
+      _pendingSlashFocus = false;
+    }
+    final hw = HardwareKeyboard.instance;
+    final isCtrl = hw.isControlPressed;
+    final isAlt = hw.isAltPressed;
+    final isShift = hw.isShiftPressed;
+    final isMeta = hw.isMetaPressed;
+
+    // F1 (only): open Keyboard Shortcuts Overlay
+    if (key == LogicalKeyboardKey.f1 &&
+        !isCtrl &&
+        !isAlt &&
+        !isShift &&
+        !isMeta) {
+      unawaited(_openShortcutsOverlay());
+      return true;
+    }
+
+    // Ctrl+K: focus active screen search
+    if (key == LogicalKeyboardKey.keyK &&
+        isCtrl &&
+        !isAlt &&
+        !isShift &&
+        !isMeta) {
+      return _focusActiveSearch();
+    }
+
+    // '/' outside editable text fields: consume keydown and focus search on
+    // keyup so Web / Windows WM_CHAR never leaks '/' into the focused input.
+    if (key == LogicalKeyboardKey.slash &&
+        !isCtrl &&
+        !isAlt &&
+        !isShift &&
+        !isMeta &&
+        !isEditingTextFocus()) {
+      if (_hasFocusableSearch()) {
+        _pendingSlashFocus = true;
+        return true;
+      }
+      return false;
+    }
+
+    // F5 or Ctrl+R: refresh active workspace
+    if ((key == LogicalKeyboardKey.f5 &&
+            !isCtrl &&
+            !isAlt &&
+            !isShift &&
+            !isMeta) ||
+        (key == LogicalKeyboardKey.keyR &&
+            isCtrl &&
+            !isAlt &&
+            !isShift &&
+            !isMeta)) {
+      _handleActiveWorkspaceRefresh();
+      return true;
+    }
+
+    // Ctrl+Enter: submit active workspace action (e.g. POS checkout / Receive Stock)
+    if ((key == LogicalKeyboardKey.enter ||
+            key == LogicalKeyboardKey.numpadEnter) &&
+        isCtrl &&
+        !isAlt &&
+        !isShift &&
+        !isMeta) {
+      return _shortcutController.triggerSubmit();
+    }
+
+    // Alt+1..7: switch authorized workspace modules; Alt+H: toggle POS Checkout/History
+    if (isAlt && !isCtrl && !isShift && !isMeta) {
+      if (key == LogicalKeyboardKey.digit1 ||
+          key == LogicalKeyboardKey.numpad1) {
+        _selectNavItem('dashboard');
+        return true;
+      }
+      if (key == LogicalKeyboardKey.digit2 ||
+          key == LogicalKeyboardKey.numpad2) {
+        _selectNavItem('checkout');
+        return true;
+      }
+      if (key == LogicalKeyboardKey.digit3 ||
+          key == LogicalKeyboardKey.numpad3) {
+        _selectNavItem('medicines');
+        return true;
+      }
+      if (key == LogicalKeyboardKey.digit4 ||
+          key == LogicalKeyboardKey.numpad4) {
+        _selectNavItem('suppliers');
+        return true;
+      }
+      if (key == LogicalKeyboardKey.digit5 ||
+          key == LogicalKeyboardKey.numpad5) {
+        _selectNavItem('receive_batches');
+        return true;
+      }
+      if (key == LogicalKeyboardKey.digit6 ||
+          key == LogicalKeyboardKey.numpad6) {
+        _selectNavItem('alerts');
+        return true;
+      }
+      if (key == LogicalKeyboardKey.digit7 ||
+          key == LogicalKeyboardKey.numpad7) {
+        if (!_isAdminSession()) return false;
+        _selectNavItem('administration');
+        return true;
+      }
+      if (key == LogicalKeyboardKey.keyH) {
+        final navId = context.read<DashboardProvider>().selectedNavId;
+        if (navId == 'checkout') {
+          return _shortcutController.triggerTogglePosTab();
+        }
+      }
+    }
+
+    return false;
+  }
+
+  bool _hasFocusableSearch() {
+    if (_shortcutController.resolveActiveSearchFocusNode() != null) {
+      return true;
+    }
+    final navId = context.read<DashboardProvider>().selectedNavId;
+    return navId == 'dashboard' &&
+        _dashboardSearchFocusNode.context != null &&
+        _dashboardSearchFocusNode.canRequestFocus;
+  }
+
+  bool _focusActiveSearch() {
+    if (_shortcutController.focusSearch()) return true;
+    final navId = context.read<DashboardProvider>().selectedNavId;
+    if (navId == 'dashboard' &&
+        _dashboardSearchFocusNode.context != null &&
+        _dashboardSearchFocusNode.canRequestFocus) {
+      _dashboardSearchFocusNode.requestFocus();
+      return true;
+    }
+    return false;
   }
 
   void _showWorkflowFeedback(BuildContext context, String actionLabel) {
@@ -192,7 +412,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final adminWs = context.read<AdminWorkspaceProvider?>();
     return pos?.isSubmittingSale == true ||
         auth?.isChangingPassword == true ||
-        adminWs?.isSavingSettings == true;
+        adminWs?.isSavingSettings == true ||
+        _shortcutController.hasPendingMutation;
   }
 
   void _handleServerReconnected() {
@@ -382,147 +603,197 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       selectedNavId: selectedNavId,
     );
 
-    return MmPendingRequestGuard(
-      isPending: isCriticalPending,
-      pendingMessage: 'Please wait for the current request to complete.',
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final showPermanentSidebar =
-              constraints.maxWidth >= _DashboardBreakpoints.desktopSidebar;
-
-          final Widget mainArea;
-          if (selectedNavId == 'checkout') {
-            mainArea = PosScreen(
-              showMenuButton: !showPermanentSidebar,
-              onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-            );
-          } else if (selectedNavId == 'medicines') {
-            mainArea = MedicinesScreen(
-              showMenuButton: !showPermanentSidebar,
-              onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-              openCreateOnMount: _pendingOpenAddMedicine,
-              onCreateDialogHandled: () {
-                if (mounted && _pendingOpenAddMedicine) {
-                  setState(() => _pendingOpenAddMedicine = false);
-                }
-              },
-            );
-          } else if (selectedNavId == 'receive_batches') {
-            mainArea = ReceiveStockScreen(
-              showMenuButton: !showPermanentSidebar,
-              onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-            );
-          } else if (selectedNavId == 'suppliers') {
-            mainArea = SuppliersScreen(
-              showMenuButton: !showPermanentSidebar,
-              onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-            );
-          } else if (selectedNavId == 'alerts') {
-            mainArea = AlertsScreen(
-              showMenuButton: !showPermanentSidebar,
-              onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-            );
-          } else if (selectedNavId == 'administration') {
-            mainArea = StaffSecurityScreen(
-              showMenuButton: !showPermanentSidebar,
-              onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-            );
-          } else {
-            mainArea = _DashboardMainArea(
-              searchController: _searchController,
-              isAuthenticated: isAuthenticated,
-              showMenuButton: !showPermanentSidebar,
-              showAddMedicine: showAddMedicine,
-              onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-              onRefresh: () => unawaited(_handleManualRefresh()),
-              onRetryDashboard: () => unawaited(
-                context.read<DashboardProvider>().refresh(),
-              ),
-              onClearSearch: _handleClearSearch,
-              onNewSale: () => _openPosCheckout(tab: PosWorkspaceTab.checkout),
-              onViewAllAlerts: () => _selectNavItem('alerts'),
-              onKpiTap: (metric) {
-                if (metric == KpiMetricType.todaySales) {
-                  final now =
-                      context.read<DashboardProvider>().currentDate.toLocal();
-                  final today = DateTime(now.year, now.month, now.day);
-                  _openPosHistoryWithFilters(dateFrom: today, dateTo: today);
-                } else if (metric == KpiMetricType.lowStock) {
-                  _openAlertsWithFilter(AlertType.lowStock);
-                } else if (metric == KpiMetricType.expiring7M) {
-                  _openAlertsWithFilter(AlertType.expiryWarning);
-                } else if (metric == KpiMetricType.creditDue) {
-                  _openPosHistoryWithFilters(
-                    paymentStatus: context
-                        .read<DashboardProvider>()
-                        .preferredCreditDrilldownStatus,
-                  );
-                }
-              },
-              onWatchlistRowTap: (_) => _selectNavItem('medicines'),
-              onReceiveBatch: () => _selectNavItem('receive_batches'),
-              onAddMedicine: () {
-                setState(() => _pendingOpenAddMedicine = true);
-                _selectNavItem('medicines');
-              },
-            );
-          }
-
-          final Widget contentWithBanner = Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              MmServerStatusBanner(onReconnected: _handleServerReconnected),
-              Expanded(child: mainArea),
-            ],
-          );
-
-          return Scaffold(
-            key: _scaffoldKey,
-            backgroundColor: MmColors.bgCanvas,
-            drawer: showPermanentSidebar
-                ? null
-                : Drawer(
-                    width: 260,
-                    backgroundColor: MmColors.bgSurface,
-                    shape: const RoundedRectangleBorder(),
-                    child: SafeArea(
-                      child: _DashboardSidebar(
-                        onNavTap: (item) =>
-                            _handleNavTap(item, closeDrawer: true),
-                        onAccountTap: () =>
-                            _openAdministration(closeDrawer: true),
-                      ),
-                    ),
-                  ),
-            body: SafeArea(
-              child: showPermanentSidebar
-                  ? Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _DashboardSidebar(
-                          onNavTap: (item) =>
-                              _handleNavTap(item, closeDrawer: false),
-                          onAccountTap: () =>
-                              _openAdministration(closeDrawer: false),
-                        ),
-                        Expanded(child: contentWithBanner),
-                      ],
-                    )
-                  : contentWithBanner,
-            ),
+    return MmShortcutScope(
+      controller: _shortcutController,
+      child: ValueListenableBuilder<bool>(
+        valueListenable: _shortcutController.pendingMutationListenable,
+        builder: (context, workspaceMutationPending, child) {
+          return MmPendingRequestGuard(
+            isPending: isCriticalPending || workspaceMutationPending,
+            pendingMessage: 'Please wait for the current request to complete.',
+            child: child!,
           );
         },
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final showPermanentSidebar =
+                constraints.maxWidth >= _DashboardBreakpoints.desktopSidebar;
+
+            final Widget mainArea;
+            if (selectedNavId == 'checkout') {
+              mainArea = PosScreen(
+                showMenuButton: !showPermanentSidebar,
+                onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+              );
+            } else if (selectedNavId == 'medicines') {
+              mainArea = MedicinesScreen(
+                showMenuButton: !showPermanentSidebar,
+                onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+                openCreateOnMount: _pendingOpenAddMedicine,
+                onCreateDialogHandled: () {
+                  if (mounted && _pendingOpenAddMedicine) {
+                    setState(() => _pendingOpenAddMedicine = false);
+                  }
+                },
+              );
+            } else if (selectedNavId == 'receive_batches') {
+              mainArea = ReceiveStockScreen(
+                showMenuButton: !showPermanentSidebar,
+                onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+              );
+            } else if (selectedNavId == 'suppliers') {
+              mainArea = SuppliersScreen(
+                showMenuButton: !showPermanentSidebar,
+                onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+              );
+            } else if (selectedNavId == 'alerts') {
+              mainArea = AlertsScreen(
+                showMenuButton: !showPermanentSidebar,
+                onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+              );
+            } else if (selectedNavId == 'administration') {
+              mainArea = StaffSecurityScreen(
+                showMenuButton: !showPermanentSidebar,
+                onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+              );
+            } else {
+              mainArea = _DashboardMainArea(
+                searchController: _searchController,
+                searchFocusNode: _dashboardSearchFocusNode,
+                showShortcutHint: showPermanentSidebar,
+                isAuthenticated: isAuthenticated,
+                showMenuButton: !showPermanentSidebar,
+                showAddMedicine: showAddMedicine,
+                onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+                onRefresh: () => unawaited(_handleManualRefresh()),
+                onRetryDashboard: () => unawaited(
+                  context.read<DashboardProvider>().refresh(),
+                ),
+                onClearSearch: _handleClearSearch,
+                onNewSale: () =>
+                    _openPosCheckout(tab: PosWorkspaceTab.checkout),
+                onViewAllAlerts: () => _selectNavItem('alerts'),
+                onKpiTap: (metric) {
+                  if (metric == KpiMetricType.todaySales) {
+                    final now = context
+                        .read<DashboardProvider>()
+                        .currentDate
+                        .toLocal();
+                    final today = DateTime(now.year, now.month, now.day);
+                    _openPosHistoryWithFilters(
+                      dateFrom: today,
+                      dateTo: today,
+                    );
+                  } else if (metric == KpiMetricType.lowStock) {
+                    _openAlertsWithFilter(AlertType.lowStock);
+                  } else if (metric == KpiMetricType.expiring7M) {
+                    _openAlertsWithFilter(AlertType.expiryWarning);
+                  } else if (metric == KpiMetricType.creditDue) {
+                    _openPosHistoryWithFilters(
+                      paymentStatus: context
+                          .read<DashboardProvider>()
+                          .preferredCreditDrilldownStatus,
+                    );
+                  }
+                },
+                onWatchlistRowTap: (_) => _selectNavItem('medicines'),
+                onReceiveBatch: () => _selectNavItem('receive_batches'),
+                onAddMedicine: () {
+                  setState(() => _pendingOpenAddMedicine = true);
+                  _selectNavItem('medicines');
+                },
+              );
+            }
+
+            final Widget contentWithBanner = Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                MmServerStatusBanner(onReconnected: _handleServerReconnected),
+                Expanded(child: mainArea),
+              ],
+            );
+
+            return Scaffold(
+              key: _scaffoldKey,
+              backgroundColor: MmColors.bgCanvas,
+              drawer: showPermanentSidebar
+                  ? null
+                  : Drawer(
+                      width: 260,
+                      backgroundColor: MmColors.bgSurface,
+                      shape: const RoundedRectangleBorder(),
+                      child: SafeArea(
+                        child: _DashboardSidebar(
+                          showShortcutsTrigger: false,
+                          isShortcutsOverlayOpen: _isShortcutsOverlayOpen,
+                          onOpenShortcuts: () =>
+                              unawaited(_openShortcutsOverlay()),
+                          onNavTap: (item) =>
+                              _handleNavTap(item, closeDrawer: true),
+                          onAccountTap: () =>
+                              _openAdministration(closeDrawer: true),
+                        ),
+                      ),
+                    ),
+              body: SafeArea(
+                child: showPermanentSidebar
+                    ? FocusTraversalGroup(
+                        policy: OrderedTraversalPolicy(),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            FocusTraversalOrder(
+                              order: const NumericFocusOrder(1),
+                              child: FocusTraversalGroup(
+                                policy: OrderedTraversalPolicy(),
+                                child: _DashboardSidebar(
+                                  showShortcutsTrigger: true,
+                                  isShortcutsOverlayOpen:
+                                      _isShortcutsOverlayOpen,
+                                  onOpenShortcuts: () =>
+                                      unawaited(_openShortcutsOverlay()),
+                                  onNavTap: (item) =>
+                                      _handleNavTap(item, closeDrawer: false),
+                                  onAccountTap: () =>
+                                      _openAdministration(closeDrawer: false),
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: FocusTraversalOrder(
+                                order: const NumericFocusOrder(2),
+                                child: FocusTraversalGroup(
+                                  policy: OrderedTraversalPolicy(),
+                                  child: contentWithBanner,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    : contentWithBanner,
+              ),
+            );
+          },
+        ),
       ),
     );
   }
 }
 
-/// Left sidebar (`46:356`): Brand header, 8 navigation items, and Admin User footer.
+/// Left sidebar (`46:356`): Brand header, 8 navigation items, desktop
+/// shortcuts trigger (`156:189`), and Admin User footer.
 class _DashboardSidebar extends StatelessWidget {
+  final bool showShortcutsTrigger;
+  final bool isShortcutsOverlayOpen;
+  final VoidCallback onOpenShortcuts;
   final ValueChanged<SidebarNavItemData> onNavTap;
   final VoidCallback onAccountTap;
 
   const _DashboardSidebar({
+    required this.showShortcutsTrigger,
+    required this.isShortcutsOverlayOpen,
+    required this.onOpenShortcuts,
     required this.onNavTap,
     required this.onAccountTap,
   });
@@ -630,6 +901,14 @@ class _DashboardSidebar extends StatelessWidget {
             ),
           ),
           const SizedBox(height: MmSpacing.md),
+
+          if (showShortcutsTrigger) ...[
+            MmSidebarShortcutsTrigger(
+              onPressed: onOpenShortcuts,
+              isOverlayOpen: isShortcutsOverlayOpen,
+            ),
+            const SizedBox(height: MmSpacing.md),
+          ],
 
           // Admin User (`46:424` / Active `66:143`)
           Container(
@@ -769,6 +1048,8 @@ class _DashboardSidebar extends StatelessWidget {
 /// Main content area (`46:430` / Live `107:73` & `107:414`): Top Header and scrollable Dashboard Body.
 class _DashboardMainArea extends StatelessWidget {
   final TextEditingController searchController;
+  final FocusNode searchFocusNode;
+  final bool showShortcutHint;
   final bool isAuthenticated;
   final bool showMenuButton;
   final bool showAddMedicine;
@@ -785,6 +1066,8 @@ class _DashboardMainArea extends StatelessWidget {
 
   const _DashboardMainArea({
     required this.searchController,
+    required this.searchFocusNode,
+    required this.showShortcutHint,
     required this.isAuthenticated,
     required this.showMenuButton,
     this.showAddMedicine = true,
@@ -917,8 +1200,10 @@ class _DashboardMainArea extends StatelessWidget {
         final horizontalPadding = isCompact ? MmSpacing.lg : MmSpacing.xxxl;
         final bodyContentWidth =
             math.max(0.0, areaWidth - (horizontalPadding * 2));
-        final singleRowHeader =
-            areaWidth >= _DashboardBreakpoints.headerSingleRow;
+        final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final effectiveHeaderSingleRow = _DashboardBreakpoints.headerSingleRow *
+            (textScale > 1.0 ? textScale : 1.0);
+        final singleRowHeader = areaWidth >= effectiveHeaderSingleRow;
         final showWatchlistScrollHint =
             areaWidth < _DashboardBreakpoints.tableMinWidth;
 
@@ -926,63 +1211,73 @@ class _DashboardMainArea extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             // Top Header (`46:431` / Live `107:73` & `107:414`)
-            Stack(
-              children: [
-                Container(
-                  width: double.infinity,
-                  padding: EdgeInsets.symmetric(
-                    horizontal: horizontalPadding,
-                    vertical: MmSpacing.lg,
-                  ),
-                  decoration: const BoxDecoration(
-                    color: MmColors.bgSurface,
-                    border: Border(
-                      bottom: BorderSide(
-                        color: MmColors.borderDefault,
-                        width: MmElevation.strokeThin,
+            FocusTraversalOrder(
+              order: const NumericFocusOrder(1),
+              child: FocusTraversalGroup(
+                policy: OrderedTraversalPolicy(),
+                child: Stack(
+                  children: [
+                    Container(
+                      width: double.infinity,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: horizontalPadding,
+                        vertical: MmSpacing.lg,
                       ),
-                    ),
-                  ),
-                  child: singleRowHeader
-                      ? _buildSingleRowHeader(
-                          dashboardProvider: dashboardProvider,
-                          showFreshnessPill: showFreshnessPill,
-                          freshnessLabel: freshnessLabel,
-                          isRefreshDisabled: isRefreshDisabled,
-                        )
-                      : _buildStackedHeader(
-                          dashboardProvider: dashboardProvider,
-                          areaWidth: areaWidth,
-                          showFreshnessPill: showFreshnessPill,
-                          freshnessLabel: freshnessLabel,
-                          isRefreshDisabled: isRefreshDisabled,
+                      decoration: const BoxDecoration(
+                        color: MmColors.bgSurface,
+                        border: Border(
+                          bottom: BorderSide(
+                            color: MmColors.borderDefault,
+                            width: MmElevation.strokeThin,
+                          ),
                         ),
-                ),
-                if (showRefreshProgressBar)
-                  const Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    child: LinearProgressIndicator(
-                      key: Key('dashboard_refresh_progress'),
-                      minHeight: 2,
-                      backgroundColor: MmColors.bgBrandSubtle,
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        MmColors.bgBrand,
                       ),
+                      child: singleRowHeader
+                          ? _buildSingleRowHeader(
+                              dashboardProvider: dashboardProvider,
+                              showFreshnessPill: showFreshnessPill,
+                              freshnessLabel: freshnessLabel,
+                              isRefreshDisabled: isRefreshDisabled,
+                            )
+                          : _buildStackedHeader(
+                              dashboardProvider: dashboardProvider,
+                              areaWidth: areaWidth,
+                              showFreshnessPill: showFreshnessPill,
+                              freshnessLabel: freshnessLabel,
+                              isRefreshDisabled: isRefreshDisabled,
+                            ),
                     ),
-                  ),
-              ],
+                    if (showRefreshProgressBar)
+                      const Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: LinearProgressIndicator(
+                          key: Key('dashboard_refresh_progress'),
+                          minHeight: 2,
+                          backgroundColor: MmColors.bgBrandSubtle,
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            MmColors.bgBrand,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
 
             // Dashboard Body (`46:447`)
             Expanded(
-              child: showInitialLoading
-                  ? const MmLoadingView(
-                      key: Key('dashboard_initial_loading'),
-                      message: 'Loading dashboard metrics...',
-                    )
-                  : SingleChildScrollView(
+              child: FocusTraversalOrder(
+                order: const NumericFocusOrder(2),
+                child: FocusTraversalGroup(
+                  policy: OrderedTraversalPolicy(),
+                  child: showInitialLoading
+                      ? const MmLoadingView(
+                          key: Key('dashboard_initial_loading'),
+                          message: 'Loading dashboard metrics...',
+                        )
+                      : SingleChildScrollView(
                       padding: EdgeInsets.symmetric(
                         horizontal: horizontalPadding,
                         vertical: isCompact ? MmSpacing.lg : MmSpacing.xxl,
@@ -1101,6 +1396,8 @@ class _DashboardMainArea extends StatelessWidget {
                         ],
                       ),
                     ),
+                ),
+              ),
             ),
           ],
         );
@@ -1250,13 +1547,16 @@ class _DashboardMainArea extends StatelessWidget {
             children: [
               Flexible(
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 320),
+                  constraints: const BoxConstraints(maxWidth: 348),
                   child: PosSearchBar(
                     key: const Key('dashboard_search_bar'),
                     width: null,
                     placeholder: AdminDashboardDefaults.searchPlaceholder,
                     controller: searchController,
+                    focusNode: searchFocusNode,
+                    showShortcutHint: showShortcutHint,
                     onChanged: dashboardProvider.updateSearchQuery,
+                    onClear: onClearSearch,
                   ),
                 ),
               ),
@@ -1375,7 +1675,10 @@ class _DashboardMainArea extends StatelessWidget {
           width: null,
           placeholder: AdminDashboardDefaults.searchPlaceholder,
           controller: searchController,
+          focusNode: searchFocusNode,
+          showShortcutHint: showShortcutHint,
           onChanged: dashboardProvider.updateSearchQuery,
+          onClear: onClearSearch,
         ),
       ],
     );

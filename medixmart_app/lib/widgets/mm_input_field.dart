@@ -115,36 +115,6 @@ class _MmInputFieldState extends State<MmInputField> {
     }
   }
 
-  static const List<BoxShadow> _brandFocusRing = [
-    BoxShadow(
-      color: Color(0x3849944F),
-      offset: Offset.zero,
-      blurRadius: 0,
-      spreadRadius: 3,
-    ),
-    BoxShadow(
-      color: Color(0x0F0F1729),
-      offset: Offset(0, 2),
-      blurRadius: 4,
-      spreadRadius: 0,
-    ),
-  ];
-
-  static const List<BoxShadow> _dangerFocusRing = [
-    BoxShadow(
-      color: Color(0x38EE4655),
-      offset: Offset.zero,
-      blurRadius: 0,
-      spreadRadius: 3,
-    ),
-    BoxShadow(
-      color: Color(0x0F0F1729),
-      offset: Offset(0, 2),
-      blurRadius: 4,
-      spreadRadius: 0,
-    ),
-  ];
-
   @override
   Widget build(BuildContext context) {
     return FormField<String>(
@@ -175,9 +145,9 @@ class _MmInputFieldState extends State<MmInputField> {
         final shadows = !widget.enabled
             ? const <BoxShadow>[]
             : hasError
-                ? _dangerFocusRing
+                ? MmElevation.focusDanger
                 : _isFocused
-                    ? _brandFocusRing
+                    ? MmElevation.focusBrand
                     : const <BoxShadow>[];
 
         final labelColor =
