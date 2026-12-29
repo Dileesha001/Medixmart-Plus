@@ -7,6 +7,7 @@ import '../../models/sale_model.dart';
 import '../../utils/formatters.dart';
 import '../../widgets/mm_button.dart';
 import '../../widgets/mm_input_field.dart';
+import '../../widgets/mm_shortcut_widgets.dart';
 
 /// Result returned from [showCustomerAssignDialog].
 class CustomerAssignResult {
@@ -117,9 +118,11 @@ class _CustomerAssignDialogState extends State<_CustomerAssignDialog> {
       ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 460),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(MmSpacing.xxl),
-          child: Form(
+        child: MmFormShortcutWrapper(
+          onSubmit: _submit,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(MmSpacing.xxl),
+            child: Form(
             key: _formKey,
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -284,6 +287,7 @@ class _CustomerAssignDialogState extends State<_CustomerAssignDialog> {
               ],
             ),
           ),
+        ),
         ),
       ),
     );

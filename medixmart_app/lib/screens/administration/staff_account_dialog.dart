@@ -8,6 +8,7 @@ import '../../models/staff_user_model.dart';
 import '../../widgets/mm_button.dart';
 import '../../widgets/mm_input_field.dart';
 import '../../widgets/mm_pending_request_guard.dart';
+import '../../widgets/mm_shortcut_widgets.dart';
 import '../../widgets/status_badge.dart';
 
 /// Callback executed when submitting the Create Staff Account dialog.
@@ -214,9 +215,11 @@ class _StaffAccountDialogState extends State<StaffAccountDialog> {
       ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 460),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(MmSpacing.xxl),
-          child: Form(
+        child: MmFormShortcutWrapper(
+          onSubmit: _isSubmitting ? null : _handleSubmit,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(MmSpacing.xxl),
+            child: Form(
             key: _formKey,
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -615,6 +618,7 @@ class _StaffAccountDialogState extends State<StaffAccountDialog> {
               ],
             ),
           ),
+        ),
         ),
       ),
       ),

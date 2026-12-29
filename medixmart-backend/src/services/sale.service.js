@@ -5,6 +5,7 @@
  * Architectural Lead: Member 1
  */
 const db = require('../config/db');
+const getBusinessDate = require('../utils/businessDate');
 const { ValidationError, NotFoundError } = require('../utils/errors');
 
 /**
@@ -118,7 +119,7 @@ const createSale = async (saleData, userId) => {
         }
 
         // Expiry check: Never allocate expired batches
-        const today = new Date().toISOString().split('T')[0];
+        const today = getBusinessDate();
         const batchExpiry = new Date(batch.expiry_date).toISOString().split('T')[0];
         if (batchExpiry < today) {
           throw new ValidationError(`Batch ${batch.batch_number} expired on ${batchExpiry} and cannot be dispensed.`, [
@@ -159,10 +160,10 @@ const createSale = async (saleData, userId) => {
            WHERE b.medicine_id = $1 
              AND b.current_quantity > 0 
              AND b.is_active = TRUE 
-             AND b.expiry_date >= CURRENT_DATE
+             AND b.expiry_date >= $2::date
            ORDER BY b.expiry_date ASC, b.id ASC
            FOR UPDATE`,
-          [medicine_id]
+          [medicine_id, getBusinessDate()]
         );
 
         const availableBatches = batchesRes.rows;

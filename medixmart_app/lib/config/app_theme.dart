@@ -56,6 +56,7 @@ abstract final class MmRadius {
   static const double sm = 6.0;
   static const double md = 8.0;
   static const double lg = 12.0;
+  static const double xl = 16.0;
   static const double emblem = 20.0;
   static const double full = 9999.0;
 }
@@ -63,6 +64,39 @@ abstract final class MmRadius {
 /// Medixmart Plus Design System stroke and elevation tokens.
 abstract final class MmElevation {
   static const double strokeThin = 1.0;
+  static const double strokeThick = 2.0;
+
+  /// Elevation/Focus-Brand: brand focus ring matching Figma `Elevation/Focus-Brand`.
+  static const List<BoxShadow> focusBrand = [
+    BoxShadow(
+      color: Color(0x3849944F),
+      offset: Offset.zero,
+      blurRadius: 0,
+      spreadRadius: 3,
+    ),
+    BoxShadow(
+      color: Color(0x0F0F1729),
+      offset: Offset(0, 2),
+      blurRadius: 4,
+      spreadRadius: 0,
+    ),
+  ];
+
+  /// Elevation/Focus-Danger: error focus ring matching Figma `Elevation/Focus-Danger`.
+  static const List<BoxShadow> focusDanger = [
+    BoxShadow(
+      color: Color(0x38EE4655),
+      offset: Offset.zero,
+      blurRadius: 0,
+      spreadRadius: 3,
+    ),
+    BoxShadow(
+      color: Color(0x0F0F1729),
+      offset: Offset(0, 2),
+      blurRadius: 4,
+      spreadRadius: 0,
+    ),
+  ];
 
   /// Elevation/XS: offset (0, 1), blur 2, spread 0, color #0F17290A
   static const List<BoxShadow> xs = [
