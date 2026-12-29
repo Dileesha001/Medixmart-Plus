@@ -177,6 +177,8 @@ async function run() {
   assertDateFormattingSql(insertCall);
   assert.deepStrictEqual(Object.keys(createRes.body.data).sort(), ['batch_number', 'created_at', 'current_quantity', 'expiry_date', 'id', 'initial_quantity', 'is_active', 'medicine_id', 'purchase_price', 'received_date', 'selling_price', 'supplier_id', 'updated_at'].sort());
   assert.deepStrictEqual(calls.map((call) => call.sql === 'BEGIN' || call.sql === 'COMMIT' ? call.sql : call.sql.includes('FROM medicines') ? 'MEDICINE' : call.sql.includes('FROM suppliers') ? 'SUPPLIER' : call.sql.includes('INSERT INTO batches') ? 'INSERT' : 'UNKNOWN'), ['BEGIN', 'MEDICINE', 'SUPPLIER', 'INSERT', 'COMMIT']);
+  assert.match(calls.find((call) => call.sql.includes('FROM medicines')).sql, /FOR UPDATE/i, 'Medicine status must be locked through batch creation');
+  assert.match(calls.find((call) => call.sql.includes('FROM suppliers')).sql, /FOR UPDATE/i, 'Supplier status must be locked through batch creation');
   assert.ok(calls.every((call) => call.client === activeClient), 'All createBatch queries must use the same client');
   assert.strictEqual(activeClient.released, true);
   assert.strictEqual(activeClient.releaseCount, 1, 'client.release() must be called exactly once after success');

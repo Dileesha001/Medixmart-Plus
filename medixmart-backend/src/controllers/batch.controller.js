@@ -595,7 +595,7 @@ const createBatch = async (req, res) => {
 
     // Verify referenced medicine exists and is active within this transaction.
     const medRes = await client.query(
-      'SELECT id, name, is_active FROM medicines WHERE id = $1',
+      'SELECT id, name, is_active FROM medicines WHERE id = $1 FOR UPDATE',
       [parsedMedicineId]
     );
     if (medRes.rows.length === 0) {
@@ -611,7 +611,7 @@ const createBatch = async (req, res) => {
 
     // Verify referenced supplier exists and is active within this transaction.
     const supRes = await client.query(
-      'SELECT id, name, is_active FROM suppliers WHERE id = $1',
+      'SELECT id, name, is_active FROM suppliers WHERE id = $1 FOR UPDATE',
       [parsedSupplierId]
     );
     if (supRes.rows.length === 0) {
