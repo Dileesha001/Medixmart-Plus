@@ -7,6 +7,16 @@ const alertService = require('../services/alert.service');
 const { successResponse, paginatedResponse } = require('../utils/response');
 const { ValidationError } = require('../utils/errors');
 
+const { ALERT_TYPES, ALERT_SEVERITIES, parsePositiveInteger, MAX_INT } = alertService;
+
+const parseBooleanFilter = (value, field) => {
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  throw new ValidationError(`${field} must be true or false.`, [
+    { field, message: 'Must be true or false.' }
+  ]);
+};
+
 /**
  * List alerts with optional filters and pagination.
  * GET /api/alerts
@@ -20,11 +30,23 @@ const listAlerts = async (req, res) => {
     limit = 20
   } = req.query;
 
-  const pageNum = Math.max(1, parseInt(page, 10) || 1);
-  const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+  const pageNum = page === undefined ? 1 : parsePositiveInteger(page, 'page');
+  const requestedLimit = limit === undefined ? 20 : parsePositiveInteger(limit, 'limit');
+  const limitNum = Math.min(100, requestedLimit);
   const offset = (pageNum - 1) * limitNum;
+  if (!Number.isSafeInteger(offset) || offset > MAX_INT) {
+    throw new ValidationError('Pagination offset exceeds the supported range.', [
+      { field: 'page', message: 'Page is too high for the selected limit.' }
+    ]);
+  }
 
-  const resolvedFilter = is_resolved !== undefined ? is_resolved === 'true' : false;
+  const resolvedFilter = is_resolved !== undefined ? parseBooleanFilter(is_resolved, 'is_resolved') : false;
+  if (alert_type !== undefined && !ALERT_TYPES.has(alert_type)) {
+    throw new ValidationError('Invalid alert_type filter.', [{ field: 'alert_type', message: 'Unsupported alert type.' }]);
+  }
+  if (severity !== undefined && !ALERT_SEVERITIES.has(severity)) {
+    throw new ValidationError('Invalid severity filter.', [{ field: 'severity', message: 'Unsupported alert severity.' }]);
+  }
 
   const { alerts, total } = await alertService.getAlerts({
     is_resolved: resolvedFilter,
@@ -58,10 +80,7 @@ const getAlertSummary = async (req, res) => {
  * PATCH /api/alerts/:id/resolve
  */
 const resolveAlert = async (req, res) => {
-  const alertId = parseInt(req.params.id, 10);
-  if (isNaN(alertId)) {
-    throw new ValidationError('Invalid alert ID parameter.');
-  }
+  const alertId = parsePositiveInteger(req.params.id, 'id');
 
   const updatedAlert = await alertService.resolveAlert(alertId);
   return successResponse(res, {
@@ -76,11 +95,13 @@ const resolveAlert = async (req, res) => {
  * Admin only.
  */
 const runExpiryEngine = async (req, res) => {
-  const { months_ahead } = req.body;
-  const parsedMonths = months_ahead !== undefined ? parseInt(months_ahead, 10) : undefined;
+  const { months_ahead } = req.body || {};
+  const parsedMonths = months_ahead !== undefined ? parsePositiveInteger(months_ahead, 'months_ahead') : undefined;
 
-  if (parsedMonths !== undefined && (isNaN(parsedMonths) || parsedMonths <= 0)) {
-    throw new ValidationError('months_ahead must be a positive integer.');
+  if (parsedMonths !== undefined && parsedMonths > 36) {
+    throw new ValidationError('months_ahead must be between 1 and 36.', [
+      { field: 'months_ahead', message: 'Must be between 1 and 36.' }
+    ]);
   }
 
   const result = await alertService.generateExpiryAlerts(parsedMonths);
