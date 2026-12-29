@@ -1,0 +1,8 @@
+# Copy this file to medixmart_app/android/key.properties (git-ignored)
+# and fill in the private release keystore details stored OUTSIDE the repository.
+# See deployment/android/README.md for keytool generation and backup instructions.
+
+storePassword=REPLACE_WITH_KEYSTORE_PASSWORD
+keyPassword=REPLACE_WITH_KEY_PASSWORD
+keyAlias=medixmart-release
+storeFile=C:/Users/YOUR_USER/medixmart-keys/medixmart-release.jks

@@ -85,6 +85,7 @@ class _FakeAuthService extends AuthService {
 void main() {
   tearDown(() {
     ApiConfig.customHost = '';
+    ApiConfig.resetDebugOverrides();
   });
 
   testWidgets('LoginScreen validates empty fields and toggles password visibility',
@@ -333,6 +334,96 @@ void main() {
       await storage.read(ServerConfigProvider.storageKey),
       '192.168.1.50',
     );
+  });
+
+  testWidgets(
+      'Fresh Android release install with no saved settings prompts for server setup instead of 10.0.2.2 and blocks unrelated HTTP',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(430, 932);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    ApiConfig.debugIsReleaseModeOverride = true;
+    ApiConfig.debugTargetPlatformOverride = TargetPlatform.android;
+    ApiConfig.debugConfiguredDefaultHostOverride = '';
+    ApiConfig.debugApprovedCleartextHostOverride = '192.168.1.100';
+
+    final storage = _InMemoryTokenStorage();
+    final fakeAuth = _FakeAuthService();
+    final authProvider = AuthProvider(
+      authService: fakeAuth,
+      tokenStorage: storage,
+    );
+    final serverConfigProvider = ServerConfigProvider(
+      storage: storage,
+      service: _FakeHealthAdminService(),
+    );
+    await serverConfigProvider.loadSavedHost();
+
+    await tester.pumpWidget(
+      MedixmartApp(
+        authProvider: authProvider,
+        serverConfigProvider: serverConfigProvider,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // First-run setup banner & server settings panel appear automatically; 10.0.2.2 never appears
+    expect(
+      find.byKey(const Key('login_server_setup_required_banner')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('login_server_settings_panel')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('10.0.2.2'), findsNothing);
+    expect(find.byKey(const Key('login_server_reset_button')), findsNothing);
+
+    // Sign In is disabled while unconfigured
+    final signInBtn = tester.widget<ElevatedButton>(
+      find.byKey(const Key('login_submit_button')),
+    );
+    expect(signInBtn.onPressed, isNull);
+    expect(fakeAuth.loginCalls, 0);
+
+    // Unrelated HTTP host is rejected inline
+    await tester.enterText(
+      find.byKey(const Key('login_server_host_field')),
+      'http://unrelated.example.com:3000',
+    );
+    await tester.ensureVisible(
+      find.byKey(const Key('login_server_save_button')),
+    );
+    await tester.tap(find.byKey(const Key('login_server_save_button')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('192.168.1.100'), findsWidgets);
+    expect(
+      find.byKey(const Key('login_server_setup_required_banner')),
+      findsOneWidget,
+    );
+
+    // Saving the approved pharmacy server clears setup requirement and enables login
+    await tester.enterText(
+      find.byKey(const Key('login_server_host_field')),
+      '192.168.1.100:3000',
+    );
+    await tester.ensureVisible(
+      find.byKey(const Key('login_server_save_button')),
+    );
+    await tester.tap(find.byKey(const Key('login_server_save_button')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const Key('login_server_setup_required_banner')),
+      findsNothing,
+    );
+    expect(ApiConfig.baseUrl, 'http://192.168.1.100:3000/api');
+    final enabledBtn = tester.widget<ElevatedButton>(
+      find.byKey(const Key('login_submit_button')),
+    );
+    expect(enabledBtn.onPressed, isNotNull);
   });
 }
 

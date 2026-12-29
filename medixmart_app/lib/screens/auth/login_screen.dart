@@ -58,6 +58,18 @@ class _LoginScreenState extends State<LoginScreen> {
     final authProvider = context.read<AuthProvider>();
     if (authProvider.isSubmitting) return;
 
+    final serverConfig = context.read<ServerConfigProvider?>();
+    final needsServerSetup =
+        serverConfig?.needsServerSetup ?? ApiConfig.needsServerSetup;
+    if (needsServerSetup) {
+      setState(() {
+        _showServerSettings = true;
+        _serverValidationError =
+            'Enter and save your pharmacy server address before signing in.';
+      });
+      return;
+    }
+
     if (!_formKey.currentState!.validate()) {
       return;
     }
@@ -71,26 +83,29 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _testServerConnection() async {
     final raw = _serverHostController.text.trim();
-    final validation = ApiConfig.validateHostInput(raw);
+    final serverConfig = context.read<ServerConfigProvider?>();
+    final allowEmpty =
+        serverConfig?.hasDefaultServer ?? ApiConfig.hasPlatformDefault;
+    final validation = ApiConfig.validateHostInput(raw, allowEmpty: allowEmpty);
     if (validation != null) {
       setState(() => _serverValidationError = validation);
       return;
     }
     setState(() => _serverValidationError = null);
-    await context
-        .read<ServerConfigProvider?>()
-        ?.testConnection(candidateHost: raw);
+    await serverConfig?.testConnection(candidateHost: raw);
   }
 
   Future<void> _applyServerHost() async {
     final raw = _serverHostController.text.trim();
-    final validation = ApiConfig.validateHostInput(raw);
+    final serverConfig = context.read<ServerConfigProvider?>();
+    final allowEmpty =
+        serverConfig?.hasDefaultServer ?? ApiConfig.hasPlatformDefault;
+    final validation = ApiConfig.validateHostInput(raw, allowEmpty: allowEmpty);
     if (validation != null) {
       setState(() => _serverValidationError = validation);
       return;
     }
 
-    final serverConfig = context.read<ServerConfigProvider?>();
     if (serverConfig != null) {
       final ok = await serverConfig.applyCustomHost(raw);
       if (!mounted || !ok) return;
@@ -230,11 +245,17 @@ class _LoginScreenState extends State<LoginScreen> {
   }) {
     final isSubmitting = authProvider.isSubmitting;
     final errorMessage = authProvider.errorMessage;
+    final serverConfig = context.watch<ServerConfigProvider?>();
+    final needsServerSetup =
+        serverConfig?.needsServerSetup ?? ApiConfig.needsServerSetup;
+    final hasDefaultServer =
+        serverConfig?.hasDefaultServer ?? ApiConfig.hasPlatformDefault;
+    final showServerPanel = _showServerSettings || needsServerSetup;
 
     return Padding(
       padding: EdgeInsets.all(showCompactBrand ? MmSpacing.xxl : 40),
       child: MmFormShortcutWrapper(
-        onSubmit: isSubmitting ? null : _handleSubmit,
+        onSubmit: (isSubmitting || needsServerSetup) ? null : _handleSubmit,
         child: Form(
           key: _formKey,
         child: AutofillGroup(
@@ -281,6 +302,56 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
               ),
               const SizedBox(height: MmSpacing.xxl),
+
+              if (needsServerSetup) ...[
+                Container(
+                  key: const Key('login_server_setup_required_banner'),
+                  padding: const EdgeInsets.all(MmSpacing.md),
+                  decoration: BoxDecoration(
+                    color: MmColors.bgWarningSubtle,
+                    borderRadius: BorderRadius.circular(MmRadius.md),
+                    border: Border.all(
+                      color: MmColors.borderWarning,
+                      width: MmElevation.strokeThin,
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.only(top: 1),
+                        child: Icon(
+                          Icons.settings_ethernet_rounded,
+                          size: 18,
+                          color: MmColors.textWarning,
+                        ),
+                      ),
+                      const SizedBox(width: MmSpacing.sm),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Server Setup Required',
+                              style: MmTypography.labelMedium.copyWith(
+                                color: MmColors.textWarning,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Configure and save your pharmacy server address below before signing in.',
+                              style: MmTypography.bodySmall.copyWith(
+                                color: MmColors.textPrimary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: MmSpacing.lg),
+              ],
 
               if (errorMessage != null) ...[
                 _AuthErrorBanner(
@@ -376,7 +447,8 @@ class _LoginScreenState extends State<LoginScreen> {
                 height: 44,
                 child: ElevatedButton(
                   key: const Key('login_submit_button'),
-                  onPressed: isSubmitting ? null : _handleSubmit,
+                  onPressed:
+                      (isSubmitting || needsServerSetup) ? null : _handleSubmit,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: MmColors.bgBrand,
                     foregroundColor: MmColors.textOnBrand,
@@ -435,9 +507,11 @@ class _LoginScreenState extends State<LoginScreen> {
               // Local Pharmacy Server Connection Footer
               Builder(
                 builder: (context) {
-                  final serverConfig = context.watch<ServerConfigProvider?>();
-                  final activeUrl =
+                  final rawActiveUrl =
                       serverConfig?.effectiveBaseUrl ?? ApiConfig.baseUrl;
+                  final activeUrl = rawActiveUrl.isEmpty
+                      ? 'Server not configured'
+                      : rawActiveUrl;
                   final isTesting = serverConfig?.isTestingConnection ?? false;
                   final lastHealth = serverConfig?.lastHealth;
                   final hostErr =
@@ -453,56 +527,83 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                       ),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(
-                              Icons.dns_outlined,
-                              size: 14,
-                              color: MmColors.textMuted,
-                            ),
-                            const SizedBox(width: MmSpacing.xs),
-                            Expanded(
-                              child: Text(
-                                activeUrl,
-                                style: MmTypography.codeMono.copyWith(
-                                  fontSize: 11,
-                                  color: MmColors.textSecondary,
-                                ),
-                                overflow: TextOverflow.ellipsis,
+                      child: LayoutBuilder(
+                        builder: (context, footerBox) {
+                          final textScale =
+                              MediaQuery.textScalerOf(context).scale(14) / 14;
+                          final stackToggle = footerBox.maxWidth <
+                              260 * (textScale > 1.0 ? textScale : 1.0);
+                          final urlRow = Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.dns_outlined,
+                                size: 14,
+                                color: MmColors.textMuted,
                               ),
-                            ),
-                            TextButton(
-                              key: const Key('login_server_toggle_button'),
-                              onPressed: isSubmitting
-                                  ? null
-                                  : () => setState(
-                                        () => _showServerSettings =
-                                            !_showServerSettings,
-                                      ),
-                              style: TextButton.styleFrom(
-                                foregroundColor: MmColors.textBrand,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: MmSpacing.sm,
-                                  vertical: MmSpacing.xs,
-                                ),
-                                minimumSize: Size.zero,
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              ),
-                              child: Text(
-                                _showServerSettings
-                                    ? 'Cancel'
-                                    : 'Change server',
-                                style: MmTypography.labelSmall.copyWith(
-                                  color: MmColors.textBrand,
+                              const SizedBox(width: MmSpacing.xs),
+                              Flexible(
+                                child: Text(
+                                  activeUrl,
+                                  style: MmTypography.codeMono.copyWith(
+                                    fontSize: 11,
+                                    color: needsServerSetup
+                                        ? MmColors.textWarning
+                                        : MmColors.textSecondary,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
-                        if (_showServerSettings) ...[
+                            ],
+                          );
+                          final toggleButton = !needsServerSetup
+                              ? TextButton(
+                                  key: const Key('login_server_toggle_button'),
+                                  onPressed: isSubmitting
+                                      ? null
+                                      : () => setState(
+                                            () => _showServerSettings =
+                                                !_showServerSettings,
+                                          ),
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: MmColors.textBrand,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: MmSpacing.sm,
+                                      vertical: MmSpacing.xs,
+                                    ),
+                                    minimumSize: const Size(48, 44),
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.padded,
+                                  ),
+                                  child: Text(
+                                    _showServerSettings
+                                        ? 'Cancel'
+                                        : 'Change server',
+                                    style: MmTypography.labelSmall.copyWith(
+                                      color: MmColors.textBrand,
+                                    ),
+                                  ),
+                                )
+                              : null;
+
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (stackToggle) ...[
+                                urlRow,
+                                if (toggleButton != null)
+                                  Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: toggleButton,
+                                  ),
+                              ] else
+                                Row(
+                                  children: [
+                                    Expanded(child: urlRow),
+                                    if (toggleButton != null) toggleButton,
+                                  ],
+                                ),
+                              if (showServerPanel) ...[
                           const SizedBox(height: MmSpacing.md),
                           Container(
                             key: const Key('login_server_settings_panel'),
@@ -526,10 +627,13 @@ class _LoginScreenState extends State<LoginScreen> {
                                       color: MmColors.iconPrimary,
                                     ),
                                     const SizedBox(width: 6),
-                                    Text(
-                                      'Pharmacy Server Connection',
-                                      style: MmTypography.labelMedium.copyWith(
-                                        color: MmColors.textPrimary,
+                                    Expanded(
+                                      child: Text(
+                                        'Pharmacy Server Connection',
+                                        style: MmTypography.labelMedium.copyWith(
+                                          color: MmColors.textPrimary,
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
                                       ),
                                     ),
                                   ],
@@ -605,35 +709,30 @@ class _LoginScreenState extends State<LoginScreen> {
                                         isLoading: isTesting,
                                         onPressed: _testServerConnection,
                                       ),
-                                    Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        MmButton(
-                                          key: const Key(
-                                            'login_server_reset_button',
-                                          ),
-                                          label: 'Use Default',
-                                          variant: MmButtonVariant.secondary,
-                                          size: MmButtonSize.small,
-                                          onPressed: isTesting
-                                              ? null
-                                              : _resetServerHost,
+                                    if (hasDefaultServer)
+                                      MmButton(
+                                        key: const Key(
+                                          'login_server_reset_button',
                                         ),
-                                        const SizedBox(width: MmSpacing.sm),
-                                        MmButton(
-                                          key: const Key(
-                                            'login_server_save_button',
-                                          ),
-                                          label: 'Save & Apply',
-                                          leadingIconAsset:
-                                              AppAssets.iconCheckOnBrand,
-                                          variant: MmButtonVariant.primary,
-                                          size: MmButtonSize.small,
-                                          onPressed: isTesting
-                                              ? null
-                                              : _applyServerHost,
-                                        ),
-                                      ],
+                                        label: 'Use Default',
+                                        variant: MmButtonVariant.secondary,
+                                        size: MmButtonSize.small,
+                                        onPressed: isTesting
+                                            ? null
+                                            : _resetServerHost,
+                                      ),
+                                    MmButton(
+                                      key: const Key(
+                                        'login_server_save_button',
+                                      ),
+                                      label: 'Save & Apply',
+                                      leadingIconAsset:
+                                          AppAssets.iconCheckOnBrand,
+                                      variant: MmButtonVariant.primary,
+                                      size: MmButtonSize.small,
+                                      onPressed: isTesting
+                                          ? null
+                                          : _applyServerHost,
                                     ),
                                   ],
                                 ),
@@ -642,16 +741,18 @@ class _LoginScreenState extends State<LoginScreen> {
                           ),
                         ],
                       ],
-                    ),
-                  );
-                },
-              ),
-            ],
+                    );
+                  },
+                ),
+              );
+            },
           ),
-        ),
+        ],
       ),
-      ),
-    );
+    ),
+  ),
+  ),
+);
   }
 
   InputDecoration _inputDecoration({

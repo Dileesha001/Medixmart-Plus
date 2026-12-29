@@ -82,64 +82,92 @@ class AlertFeedItem extends StatelessWidget {
               width: MmElevation.strokeThin,
             ),
           ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Flexible(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 32,
-                      height: 32,
-                      decoration: BoxDecoration(
-                        color: _iconBoxColor,
-                        borderRadius: BorderRadius.circular(MmRadius.sm),
-                      ),
-                      alignment: Alignment.center,
-                      child: SizedBox(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+              final stackBadge = constraints.maxWidth <
+                  290 * (textScale > 1.0 ? textScale : 1.0);
+
+              final contentRow = Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: _iconBoxColor,
+                      borderRadius: BorderRadius.circular(MmRadius.sm),
+                    ),
+                    alignment: Alignment.center,
+                    child: SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: SvgPicture.asset(
+                        _iconAsset,
                         width: 16,
                         height: 16,
-                        child: SvgPicture.asset(
-                          _iconAsset,
-                          width: 16,
-                          height: 16,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: MmSpacing.sm),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          title,
+                          style: MmTypography.labelMedium.copyWith(
+                            color: MmColors.textPrimary,
+                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                      ),
-                    ),
-                    const SizedBox(width: MmSpacing.sm),
-                    Flexible(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            title,
-                            style: MmTypography.labelMedium.copyWith(
-                              color: MmColors.textPrimary,
-                            ),
-                            overflow: TextOverflow.ellipsis,
+                        const SizedBox(height: MmSpacing.xxs),
+                        Text(
+                          meta,
+                          style: MmTypography.bodySmall.copyWith(
+                            color: MmColors.textSecondary,
                           ),
-                          const SizedBox(height: MmSpacing.xxs),
-                          Text(
-                            meta,
-                            style: MmTypography.bodySmall.copyWith(
-                              color: MmColors.textSecondary,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: MmSpacing.sm),
-              StatusBadge(
+                  ),
+                ],
+              );
+
+              final badge = StatusBadge(
                 label: badgeLabel ?? tone.defaultLabel,
                 tone: tone,
-              ),
-            ],
+              );
+
+              if (stackBadge) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    contentRow,
+                    const SizedBox(height: MmSpacing.xs),
+                    Padding(
+                      padding: const EdgeInsets.only(left: 40),
+                      child: badge,
+                    ),
+                  ],
+                );
+              }
+
+              return Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Flexible(child: contentRow),
+                  const SizedBox(width: MmSpacing.sm),
+                  badge,
+                ],
+              );
+            },
           ),
         ),
       ),

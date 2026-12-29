@@ -85,6 +85,7 @@ class AuthService {
     required Map<String, String> headers,
     Object? body,
   }) {
+    ApiConfig.assertEndpointPermitted(url);
     final future = _client != null
         ? _client.post(url, headers: headers, body: body)
         : http.post(url, headers: headers, body: body);
@@ -95,6 +96,7 @@ class AuthService {
     Uri url, {
     required Map<String, String> headers,
   }) {
+    ApiConfig.assertEndpointPermitted(url);
     final future = _client != null
         ? _client.get(url, headers: headers)
         : http.get(url, headers: headers);
@@ -106,6 +108,7 @@ class AuthService {
     required Map<String, String> headers,
     Object? body,
   }) {
+    ApiConfig.assertEndpointPermitted(url);
     final future = _client != null
         ? _client.put(url, headers: headers, body: body)
         : http.put(url, headers: headers, body: body);

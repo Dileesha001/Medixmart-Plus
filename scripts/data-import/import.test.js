@@ -130,55 +130,107 @@ test('failed import frees its report path before pool shutdown and protects exis
 });
 
 // Run only in a fresh, disposable database with migrations already applied.
-test('real schema verifies alerts, search, FEFO receipt and balances after re-import',
+test('real schema verifies alerts, search, FEFO, cash, credit, split payments and re-import',
   { skip: process.env.STOCK_SCHEMA_TEST !== '1' }, async () => {
     const db = require('../../medixmart-backend/src/config/db');
-    const client = await db.getClient();
-    try {
-      const target = (await client.query('SELECT current_database() AS name')).rows[0].name;
-      assert.match(target, /^csvtest_[0-9a-f]{10}$/);
-      assert.equal((await client.query('SELECT id FROM medicines LIMIT 1')).rowCount, 0);
-      const alerts = async () => (await client.query("SELECT id FROM alerts WHERE alert_type='low_stock'")).rowCount;
-      assert.equal((await importStock(client, parse(sample), true)).committed, true);
-      assert.equal(await alerts(), 0);
-      assert.equal((await client.query(
-        'SELECT b.id FROM batches b JOIN medicines m ON m.id=b.medicine_id JOIN suppliers s ON s.id=b.supplier_id'
-      )).rowCount, 2);
-      const low = (sample.split('\n')[0] + '\n' + first).replace('Training Tablets', 'Other Tablets');
-      await importStock(client, parse(low), true);
-      assert.equal(await alerts(), 1);
+    const apply = async rows => {
+      const client = await db.getClient();
+      try {
+        return await importStock(client, rows, true);
+      } finally {
+        client.release(true);
+      }
+    };
+    const target = (await db.query('SELECT current_database() AS name')).rows[0].name;
+    assert.match(target, /^csvtest_[0-9a-f]{10}$/);
+    assert.equal((await db.query('SELECT id FROM medicines LIMIT 1')).rowCount, 0);
+    const alerts = async () => (await db.query("SELECT id FROM alerts WHERE alert_type='low_stock'")).rowCount;
+    assert.equal((await apply(parse(sample))).committed, true);
+    assert.equal(await alerts(), 0);
+    assert.equal((await db.query(
+      'SELECT b.id FROM batches b JOIN medicines m ON m.id=b.medicine_id JOIN suppliers s ON s.id=b.supplier_id'
+    )).rowCount, 2);
+    const low = (sample.split('\n')[0] + '\n' + first).replace('Training Tablets', 'Other Tablets');
+    await apply(parse(low));
+    assert.equal(await alerts(), 1);
 
-      const { listMedicines } = require('../../medixmart-backend/src/controllers/medicine.controller');
-      const { createSale, getSaleById } = require('../../medixmart-backend/src/services/sale.service');
-      const response = await listMedicines({ query: { search: 'Training Tablets' } }, {
-        status(code) { assert.equal(code, 200); return this; },
-        json(body) { return body; }
-      });
-      assert.equal(response.data.length, 1);
-      const medicineId = response.data[0].id;
-      const balances = async () => (await client.query(
-        'SELECT batch_number, initial_quantity, current_quantity FROM batches WHERE medicine_id=$1 ORDER BY batch_number',
-        [medicineId]
-      )).rows.map(b => [b.batch_number, b.initial_quantity, b.current_quantity]);
-      assert.deepEqual(await balances(), [['TRAIN-A', 10, 10], ['TRAIN-B', 20, 20]]);
+    const { listMedicines } = require('../../medixmart-backend/src/controllers/medicine.controller');
+    const { createSale, getSaleById } = require('../../medixmart-backend/src/services/sale.service');
+    let response;
+    await listMedicines({ query: { search: 'Training Tablets' } }, {
+      status(code) { assert.equal(code, 200); return this; },
+      json(body) { response = body; }
+    });
+    assert.equal(response.data.length, 1);
+    const medicineId = response.data[0].id;
+    const balances = async () => (await db.query(
+      'SELECT batch_number, initial_quantity, current_quantity FROM batches WHERE medicine_id=$1 ORDER BY batch_number',
+      [medicineId]
+    )).rows.map(b => [b.batch_number, b.initial_quantity, b.current_quantity]);
+    assert.deepEqual(await balances(), [['TRAIN-A', 10, 10], ['TRAIN-B', 20, 20]]);
 
-      const cashier = await client.query(
-        "INSERT INTO users (username, password_hash, role) VALUES ('csv_fixture', 'disabled', 'pharmacist') RETURNING id"
-      );
-      const result = await createSale({
-        payment_type: 'cash', items: [{ medicine_id: medicineId, quantity: 15 }]
-      }, cashier.rows[0].id);
-      const receipt = await getSaleById(result.sale.id);
-      assert.equal(Number(receipt.sale.total_amount), 300);
-      assert.deepEqual(receipt.items.map(i => [i.batch_number, i.quantity]).sort(),
-        [['TRAIN-A', 10], ['TRAIN-B', 5]]);
-      const remaining = [['TRAIN-A', 10, 0], ['TRAIN-B', 20, 15]];
-      assert.deepEqual(await balances(), remaining);
-      assert.equal((await importStock(client, parse(sample), true)).skipped, 2);
-      assert.deepEqual(await balances(), remaining);
-    } finally {
-      client.release(true);
-    }
+    const cashier = await db.query(
+      "INSERT INTO users (username, password_hash, role) VALUES ('csv_fixture', 'disabled', 'pharmacist') RETURNING id"
+    );
+    const result = await createSale({
+      payment_type: 'cash', items: [{ medicine_id: medicineId, quantity: 15 }]
+    }, cashier.rows[0].id);
+    const receipt = await getSaleById(result.sale.id);
+    assert.equal(Number(receipt.sale.total_amount), 300);
+    assert.equal(receipt.sale.payment_status, 'paid');
+    assert.equal(Number(receipt.sale.paid_amount), 300);
+    assert.equal(await alerts(), 1);
+    assert.deepEqual(receipt.items.map(i => [i.batch_number, i.quantity]),
+      [['TRAIN-A', 10], ['TRAIN-B', 5]]);
+    const remaining = [['TRAIN-A', 10, 0], ['TRAIN-B', 20, 15]];
+    assert.deepEqual(await balances(), remaining);
+    assert.equal((await apply(parse(sample))).skipped, 2);
+    assert.deepEqual(await balances(), remaining);
+
+    // The imported stock now has 15 units left at 20.00 each.
+    const customer = await db.query(
+      "INSERT INTO customers (name, phone, credit_limit) VALUES ('CSV customer', '0770000001', 100) RETURNING id"
+    );
+    const customerId = customer.rows[0].id;
+    const debt = async () => Number((await db.query(
+      'SELECT current_balance FROM customers WHERE id = $1', [customerId]
+    )).rows[0].current_balance);
+    const checkout = (quantity, options = {}) => createSale({
+      customer_id: customerId, payment_type: 'credit',
+      items: [{ medicine_id: medicineId, quantity }], ...options
+    }, cashier.rows[0].id);
+
+    const credit = await checkout(3, { discount_amount: 5 });
+    const { sale: unpaid } = await getSaleById(credit.sale.id);
+    assert.equal(unpaid.customer_id, customerId);
+    assert.equal(unpaid.payment_status, 'unpaid');
+    assert.equal(Number(unpaid.discount_amount), 5);
+    assert.equal(Number(unpaid.total_amount), 55);
+    assert.equal(Number(unpaid.paid_amount), 0);
+    assert.equal(Number(unpaid.credit_amount), 55);
+    assert.equal(await debt(), 55);
+
+    // Another 60 on credit exceeds the limit. No invoice, debt or stock change.
+    const saleCount = async () => (await db.query(
+      'SELECT count(*)::int AS n FROM sales WHERE customer_id = $1', [customerId]
+    )).rows[0].n;
+    await assert.rejects(checkout(3), /credit limit exceeded/i);
+    assert.equal(await saleCount(), 1);
+    assert.equal(await debt(), 55);
+    assert.deepEqual(await balances(), [['TRAIN-A', 10, 0], ['TRAIN-B', 20, 12]]);
+
+    // Paying 15 now leaves exactly 45 on credit, reaching the limit.
+    const split = await checkout(3, { payment_type: 'split', paid_amount: 15 });
+    const partial = await getSaleById(split.sale.id);
+    assert.equal(partial.sale.payment_status, 'partial');
+    assert.equal(Number(partial.sale.total_amount), 60);
+    assert.equal(Number(partial.sale.paid_amount), 15);
+    assert.equal(Number(partial.sale.credit_amount), 45);
+    assert.deepEqual(partial.items.map(i => [i.batch_number, i.quantity]), [['TRAIN-B', 3]]);
+    assert.equal((await apply(parse(sample))).skipped, 2);
+    assert.equal(await debt(), 100);
+    assert.equal(await saleCount(), 2);
+    assert.deepEqual(await balances(), [['TRAIN-A', 10, 0], ['TRAIN-B', 20, 9]]);
   });
 
 test.after(async () => {

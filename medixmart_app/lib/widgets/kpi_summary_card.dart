@@ -125,6 +125,7 @@ class _KpiSummaryCardState extends State<KpiSummaryCard> {
                             style: MmTypography.labelMedium.copyWith(
                               color: MmColors.textSecondary,
                             ),
+                            maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
@@ -164,6 +165,7 @@ class _KpiSummaryCardState extends State<KpiSummaryCard> {
                       style: MmTypography.bodySmall.copyWith(
                         color: _subtitleColor,
                       ),
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ],

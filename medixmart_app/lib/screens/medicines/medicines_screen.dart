@@ -163,21 +163,7 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
 
   void _showSnackBar(String message, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(
-            message,
-            style: MmTypography.bodyMedium.copyWith(
-              color: MmColors.textOnBrand,
-            ),
-          ),
-          backgroundColor: isError ? MmColors.bgDanger : MmColors.textPrimary,
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 3),
-        ),
-      );
+    showMmSnackBar(context, message, isError: isError);
   }
 
   Future<void> _openCategoriesModal({required bool isAdmin}) async {
@@ -300,22 +286,29 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
 
             // Scrollable Body
             Expanded(
-              child: SingleChildScrollView(
-                padding: EdgeInsets.symmetric(
-                  horizontal: horizontalPadding,
-                  vertical: isCompact ? MmSpacing.lg : MmSpacing.xxl,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildFilterToolbar(provider),
-                    const SizedBox(height: MmSpacing.lg),
-                    _buildCatalogSurface(
-                      provider: provider,
-                      isAdmin: isAdmin,
-                      availableWidth: bodyContentWidth,
-                    ),
-                  ],
+              child: RefreshIndicator(
+                key: const Key('medicines_refresh_indicator'),
+                color: MmColors.bgBrand,
+                backgroundColor: MmColors.bgSurface,
+                onRefresh: () => provider.refresh(),
+                child: SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: horizontalPadding,
+                    vertical: isCompact ? MmSpacing.lg : MmSpacing.xxl,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _buildFilterToolbar(provider),
+                      const SizedBox(height: MmSpacing.lg),
+                      _buildCatalogSurface(
+                        provider: provider,
+                        isAdmin: isAdmin,
+                        availableWidth: bodyContentWidth,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -327,7 +320,7 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
 
   Widget _buildMenuButton() {
     return Padding(
-      padding: const EdgeInsets.only(right: MmSpacing.sm),
+      padding: const EdgeInsets.only(right: MmSpacing.xs),
       child: IconButton(
         key: const Key('dashboard_menu_button'),
         tooltip: 'Open navigation menu',
@@ -338,9 +331,9 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
           color: MmColors.iconPrimary,
         ),
         style: IconButton.styleFrom(
-          minimumSize: const Size(36, 36),
+          minimumSize: const Size(48, 48),
           padding: EdgeInsets.zero,
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          tapTargetSize: MaterialTapTargetSize.padded,
         ),
       ),
     );
@@ -401,7 +394,12 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
             color: MmColors.iconPrimary,
           ),
           style: IconButton.styleFrom(
-            minimumSize: const Size(36, 36),
+            minimumSize: widget.showMenuButton
+                ? const Size(48, 48)
+                : const Size(36, 36),
+            tapTargetSize: widget.showMenuButton
+                ? MaterialTapTargetSize.padded
+                : MaterialTapTargetSize.shrinkWrap,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(MmRadius.md),
               side: const BorderSide(
@@ -555,32 +553,36 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
               width: MmElevation.strokeThin,
             ),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _StatusSegmentButton(
-                key: const Key('medicines_status_active'),
-                label: 'Active',
-                isSelected:
-                    provider.statusFilter == MedicineStatusFilter.active,
-                onTap: () =>
-                    provider.setStatusFilter(MedicineStatusFilter.active),
-              ),
-              _StatusSegmentButton(
-                key: const Key('medicines_status_inactive'),
-                label: 'Inactive',
-                isSelected:
-                    provider.statusFilter == MedicineStatusFilter.inactive,
-                onTap: () =>
-                    provider.setStatusFilter(MedicineStatusFilter.inactive),
-              ),
-              _StatusSegmentButton(
-                key: const Key('medicines_status_all'),
-                label: 'All',
-                isSelected: provider.statusFilter == MedicineStatusFilter.all,
-                onTap: () => provider.setStatusFilter(MedicineStatusFilter.all),
-              ),
-            ],
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _StatusSegmentButton(
+                  key: const Key('medicines_status_active'),
+                  label: 'Active',
+                  isSelected:
+                      provider.statusFilter == MedicineStatusFilter.active,
+                  onTap: () =>
+                      provider.setStatusFilter(MedicineStatusFilter.active),
+                ),
+                _StatusSegmentButton(
+                  key: const Key('medicines_status_inactive'),
+                  label: 'Inactive',
+                  isSelected:
+                      provider.statusFilter == MedicineStatusFilter.inactive,
+                  onTap: () =>
+                      provider.setStatusFilter(MedicineStatusFilter.inactive),
+                ),
+                _StatusSegmentButton(
+                  key: const Key('medicines_status_all'),
+                  label: 'All',
+                  isSelected: provider.statusFilter == MedicineStatusFilter.all,
+                  onTap: () =>
+                      provider.setStatusFilter(MedicineStatusFilter.all),
+                ),
+              ],
+            ),
           ),
         ),
 

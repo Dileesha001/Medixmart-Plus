@@ -51,16 +51,6 @@ class _PosScreenState extends State<PosScreen> {
   bool _isDesktopLayout = false;
   VoidCallback? _unregisterShortcuts;
 
-  static const List<String> _weekdayNames = [
-    'Mon',
-    'Tue',
-    'Wed',
-    'Thu',
-    'Fri',
-    'Sat',
-    'Sun',
-  ];
-
   @override
   void initState() {
     super.initState();
@@ -134,27 +124,12 @@ class _PosScreenState extends State<PosScreen> {
     super.dispose();
   }
 
-  String _formattedToday() {
-    final now = DateTime.now();
-    final wd = _weekdayNames[now.weekday - 1];
-    return '$wd, ${MmFormatters.dayMonthYear(now)}';
-  }
+  String _formattedToday() =>
+      MmFormatters.weekdayDayMonthYear(DateTime.now());
 
   void _showSnackBar(String message, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(
-            message,
-            style: MmTypography.bodyMedium.copyWith(color: MmColors.textOnBrand),
-          ),
-          backgroundColor: isError ? MmColors.bgDanger : MmColors.textPrimary,
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 3),
-        ),
-      );
+    showMmSnackBar(context, message, isError: isError);
   }
 
   Future<void> _handleAssignCustomer() async {
@@ -592,6 +567,84 @@ class _PosScreenState extends State<PosScreen> {
 
   Widget _buildMobileLayout(PosProvider provider, double areaWidth) {
     final bodyWidth = math.max(0.0, areaWidth - (MmSpacing.lg * 2));
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final stackTopBar =
+        areaWidth < 380 * (textScale > 1.0 ? textScale : 1.0);
+    final canPullToRefresh = provider.mobileTab != PosMobileTab.cart;
+
+    final titleRow = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (widget.showMenuButton) ...[
+          _MenuButton(onPressed: widget.onOpenDrawer),
+          const SizedBox(width: MmSpacing.xs),
+        ],
+        Flexible(
+          child: Text(
+            provider.mobileTab == PosMobileTab.history
+                ? 'Sales History'
+                : 'POS Checkout',
+            style: MmTypography.headingH4,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      ],
+    );
+
+    final cartPill = InkWell(
+      key: const Key('pos_mobile_cart_pill'),
+      onTap: () => provider.setMobileTab(PosMobileTab.cart),
+      borderRadius: BorderRadius.circular(MmRadius.full),
+      child: StatusBadge(
+        label:
+            '${provider.cartLineCount} ${provider.cartLineCount == 1 ? 'Item' : 'Items'} · ${MmFormatters.currencyLkr(provider.totalDue)}',
+        tone: StatusTone.inStock,
+        showDot: false,
+      ),
+    );
+
+    final mobileScrollBody = SingleChildScrollView(
+      physics: canPullToRefresh
+          ? const AlwaysScrollableScrollPhysics()
+          : null,
+      padding: const EdgeInsets.fromLTRB(
+        MmSpacing.lg,
+        MmSpacing.lg,
+        MmSpacing.lg,
+        MmSpacing.xl,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // 3-way Mobile Segmented Tabs (Catalog | Cart (N) | History)
+          _MobileModeTabs(
+            activeTab: provider.mobileTab,
+            cartCount: provider.cartLineCount,
+            onSelect: provider.setMobileTab,
+          ),
+          const SizedBox(height: MmSpacing.lg),
+
+          if (provider.mobileTab == PosMobileTab.catalog)
+            _buildMobileCatalogTab(provider)
+          else if (provider.mobileTab == PosMobileTab.cart)
+            PosCartPanel(
+              provider: provider,
+              onAssignCustomer: _handleAssignCustomer,
+              onCompleteSale: _handleCompleteSale,
+            )
+          else
+            PosSalesHistoryView(
+              provider: provider,
+              contentWidth: bodyWidth,
+              searchFocusNode: _historySearchFocusNode,
+              onViewReceipt: _handleViewHistoricalReceipt,
+              onNewSale: () =>
+                  provider.setMobileTab(PosMobileTab.catalog),
+            ),
+        ],
+      ),
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -611,87 +664,38 @@ class _PosScreenState extends State<PosScreen> {
               ),
             ),
           ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Row(
+          child: stackTopBar
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (widget.showMenuButton) ...[
-                      _MenuButton(onPressed: widget.onOpenDrawer),
-                      const SizedBox(width: MmSpacing.md),
-                    ],
-                    Flexible(
-                      child: Text(
-                        provider.mobileTab == PosMobileTab.history
-                            ? 'Sales History'
-                            : 'POS Checkout',
-                        style: MmTypography.headingH4,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
+                    titleRow,
+                    const SizedBox(height: MmSpacing.xs),
+                    cartPill,
+                  ],
+                )
+              : Row(
+                  children: [
+                    Expanded(child: titleRow),
+                    const SizedBox(width: MmSpacing.sm),
+                    Flexible(child: cartPill),
                   ],
                 ),
-              ),
-              const SizedBox(width: MmSpacing.sm),
-              Flexible(
-                child: InkWell(
-                  key: const Key('pos_mobile_cart_pill'),
-                  onTap: () => provider.setMobileTab(PosMobileTab.cart),
-                  borderRadius: BorderRadius.circular(MmRadius.full),
-                  child: StatusBadge(
-                    label:
-                        '${provider.cartLineCount} ${provider.cartLineCount == 1 ? 'Item' : 'Items'} · ${MmFormatters.currencyLkr(provider.totalDue)}',
-                    tone: StatusTone.inStock,
-                    showDot: false,
-                  ),
-                ),
-              ),
-            ],
-          ),
         ),
 
         // Mobile Scrollable Body
         Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(
-              MmSpacing.lg,
-              MmSpacing.lg,
-              MmSpacing.lg,
-              MmSpacing.xl,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // 3-way Mobile Segmented Tabs (Catalog | Cart (N) | History)
-                _MobileModeTabs(
-                  activeTab: provider.mobileTab,
-                  cartCount: provider.cartLineCount,
-                  onSelect: provider.setMobileTab,
-                ),
-                const SizedBox(height: MmSpacing.lg),
-
-                if (provider.mobileTab == PosMobileTab.catalog)
-                  _buildMobileCatalogTab(provider)
-                else if (provider.mobileTab == PosMobileTab.cart)
-                  PosCartPanel(
-                    provider: provider,
-                    onAssignCustomer: _handleAssignCustomer,
-                    onCompleteSale: _handleCompleteSale,
-                  )
-                else
-                  PosSalesHistoryView(
-                    provider: provider,
-                    contentWidth: bodyWidth,
-                    searchFocusNode: _historySearchFocusNode,
-                    onViewReceipt: _handleViewHistoricalReceipt,
-                    onNewSale: () =>
-                        provider.setMobileTab(PosMobileTab.catalog),
-                  ),
-              ],
-            ),
-          ),
+          child: canPullToRefresh
+              ? RefreshIndicator(
+                  key: const Key('pos_refresh_indicator'),
+                  color: MmColors.bgBrand,
+                  backgroundColor: MmColors.bgSurface,
+                  onRefresh: () => provider.mobileTab == PosMobileTab.history
+                      ? provider.refreshHistory()
+                      : provider.refreshCatalog(),
+                  child: mobileScrollBody,
+                )
+              : mobileScrollBody,
         ),
       ],
     );
@@ -841,13 +845,28 @@ class _MenuButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      key: const Key('pos_menu_button'),
-      onTap: onPressed,
-      borderRadius: BorderRadius.circular(MmRadius.md),
-      child: Padding(
-        padding: const EdgeInsets.all(MmSpacing.xs),
-        child: SvgPicture.asset(AppAssets.iconMenu, width: 20, height: 20),
+    return Tooltip(
+      message: 'Open navigation menu',
+      excludeFromSemantics: true,
+      child: Semantics(
+        button: true,
+        label: 'Open navigation menu',
+        child: InkWell(
+          key: const Key('pos_menu_button'),
+          onTap: onPressed,
+          borderRadius: BorderRadius.circular(MmRadius.md),
+          child: SizedBox(
+            width: 48,
+            height: 48,
+            child: Center(
+              child: SvgPicture.asset(
+                AppAssets.iconMenu,
+                width: 20,
+                height: 20,
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

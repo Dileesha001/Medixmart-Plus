@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../config/api_config.dart';
 import '../../config/app_assets.dart';
+import '../../config/app_release_info.dart';
 import '../../config/app_theme.dart';
 import '../../models/admin_models.dart';
 import '../../models/dashboard_models.dart';
@@ -71,28 +72,32 @@ class _ServerConnectionCardState extends State<ServerConnectionCard> {
 
   Future<void> _handleTestConnection() async {
     final raw = _hostController.text.trim();
-    final validation = ApiConfig.validateHostInput(raw);
+    final provider = context.read<ServerConfigProvider?>();
+    final allowEmpty =
+        provider?.hasDefaultServer ?? ApiConfig.hasPlatformDefault;
+    final validation = ApiConfig.validateHostInput(raw, allowEmpty: allowEmpty);
     if (validation != null) {
       setState(() => _localValidationError = validation);
       return;
     }
     setState(() => _localValidationError = null);
 
-    final provider = context.read<ServerConfigProvider?>();
     if (provider == null) return;
     await provider.testConnection(candidateHost: raw);
   }
 
   Future<void> _handleSaveAddress() async {
     final raw = _hostController.text.trim();
-    final validation = ApiConfig.validateHostInput(raw);
+    final provider = context.read<ServerConfigProvider?>();
+    final allowEmpty =
+        provider?.hasDefaultServer ?? ApiConfig.hasPlatformDefault;
+    final validation = ApiConfig.validateHostInput(raw, allowEmpty: allowEmpty);
     if (validation != null) {
       setState(() => _localValidationError = validation);
       return;
     }
     setState(() => _localValidationError = null);
 
-    final provider = context.read<ServerConfigProvider?>();
     if (provider != null) {
       final ok = await provider.applyCustomHost(raw);
       if (!mounted || !ok) return;
@@ -135,9 +140,17 @@ class _ServerConnectionCardState extends State<ServerConnectionCard> {
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<ServerConfigProvider?>();
-    final effectiveBaseUrl = provider?.effectiveBaseUrl ?? ApiConfig.baseUrl;
-    final defaultBaseUrl =
+    final rawEffectiveBaseUrl = provider?.effectiveBaseUrl ?? ApiConfig.baseUrl;
+    final effectiveBaseUrl = rawEffectiveBaseUrl.isEmpty
+        ? 'Not configured'
+        : rawEffectiveBaseUrl;
+    final rawDefaultBaseUrl =
         provider?.defaultBaseUrl ?? ApiConfig.defaultBaseUrl;
+    final defaultBaseUrl = rawDefaultBaseUrl.isEmpty
+        ? 'None (enter pharmacy server host)'
+        : rawDefaultBaseUrl;
+    final hasDefaultServer =
+        provider?.hasDefaultServer ?? ApiConfig.hasPlatformDefault;
     final hasCustomHost =
         provider?.hasCustomHost ?? ApiConfig.customHost.trim().isNotEmpty;
     final isTesting = provider?.isTestingConnection ?? false;
@@ -150,44 +163,50 @@ class _ServerConnectionCardState extends State<ServerConnectionCard> {
       children: [
         if (widget.showHeader) ...[
           // Header
-          Row(
-            children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: MmColors.bgInfoSubtle,
-                  borderRadius: BorderRadius.circular(MmRadius.md),
-                ),
-                child: const Icon(
-                  Icons.dns_outlined,
-                  size: 18,
-                  color: MmColors.textInfo,
-                ),
-              ),
-              const SizedBox(width: MmSpacing.sm),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Client Server Connection',
-                      style: MmTypography.headingH4,
-                      overflow: TextOverflow.ellipsis,
+          LayoutBuilder(
+            builder: (context, headerBox) {
+              final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+              final stackPill = headerBox.maxWidth <
+                  290 * (textScale > 1.0 ? textScale : 1.0);
+              final titleRow = Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: MmColors.bgInfoSubtle,
+                      borderRadius: BorderRadius.circular(MmRadius.md),
                     ),
-                    const SizedBox(height: MmSpacing.xxs),
-                    Text(
-                      widget.isCompact
-                          ? 'LAN host override'
-                          : 'Local pharmacy LAN host override',
-                      style: MmTypography.bodySmall,
-                      overflow: TextOverflow.ellipsis,
+                    child: const Icon(
+                      Icons.dns_outlined,
+                      size: 18,
+                      color: MmColors.textInfo,
                     ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: MmSpacing.sm),
-              Container(
+                  ),
+                  const SizedBox(width: MmSpacing.sm),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Client Server Connection',
+                          style: MmTypography.headingH4,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: MmSpacing.xxs),
+                        Text(
+                          widget.isCompact
+                              ? 'LAN host override'
+                              : 'Local pharmacy LAN host override',
+                          style: MmTypography.bodySmall,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+              final devicePill = Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: MmSpacing.sm,
                   vertical: 3,
@@ -206,8 +225,27 @@ class _ServerConnectionCardState extends State<ServerConnectionCard> {
                     color: MmColors.textInfo,
                   ),
                 ),
-              ),
-            ],
+              );
+
+              if (stackPill) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    titleRow,
+                    const SizedBox(height: MmSpacing.xs),
+                    devicePill,
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: titleRow),
+                  const SizedBox(width: MmSpacing.sm),
+                  devicePill,
+                ],
+              );
+            },
           ),
           const SizedBox(height: MmSpacing.md),
         ],
@@ -226,14 +264,16 @@ class _ServerConnectionCardState extends State<ServerConnectionCard> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: MmSpacing.sm,
+                  runSpacing: MmSpacing.xs,
                   children: [
-                    Expanded(
-                      child: Text(
-                        'ACTIVE API ENDPOINT',
-                        style: MmTypography.labelSmall.copyWith(
-                          color: MmColors.textSecondary,
-                        ),
+                    Text(
+                      'ACTIVE API ENDPOINT',
+                      style: MmTypography.labelSmall.copyWith(
+                        color: MmColors.textSecondary,
                       ),
                     ),
                     StatusBadge(
@@ -358,24 +398,66 @@ class _ServerConnectionCardState extends State<ServerConnectionCard> {
           const SizedBox(height: MmSpacing.md),
 
           // Recovery Footer Row (12px gap matching fixed Figma 91:628 & 91:324)
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Expanded(
-                child: Text(
-                  'Wrong IP saved? Reset anytime here or on Login.',
-                  style: MmTypography.bodySmall.copyWith(
-                    color: MmColors.textMuted,
-                  ),
+          LayoutBuilder(
+            builder: (context, footerBox) {
+              final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+              final stackFooter = footerBox.maxWidth <
+                  260 * (textScale > 1.0 ? textScale : 1.0);
+              final helperText = Text(
+                'Wrong IP saved? Reset anytime here or on Login.',
+                style: MmTypography.bodySmall.copyWith(
+                  color: MmColors.textMuted,
                 ),
-              ),
-              const SizedBox(width: MmSpacing.md),
-              MmButton(
+              );
+              final resetBtn = MmButton(
                 key: const Key('server_reset_default_button'),
                 label: 'Reset Default',
                 variant: MmButtonVariant.secondary,
                 size: MmButtonSize.small,
-                onPressed: isTesting ? null : _handleResetDefault,
+                onPressed:
+                    (isTesting || (!hasDefaultServer && !hasCustomHost))
+                        ? null
+                        : _handleResetDefault,
+              );
+              if (stackFooter) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    helperText,
+                    const SizedBox(height: MmSpacing.sm),
+                    resetBtn,
+                  ],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(child: helperText),
+                  const SizedBox(width: MmSpacing.md),
+                  resetBtn,
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: MmSpacing.sm),
+          Row(
+            children: [
+              const Icon(
+                Icons.verified_outlined,
+                size: 13,
+                color: MmColors.textMuted,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '${AppReleaseInfo.appName} · ${AppReleaseInfo.formattedDisplayVersion}',
+                  key: const Key('app_release_version_text'),
+                  style: MmTypography.bodySmall.copyWith(
+                    color: MmColors.textMuted,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ],
           ),

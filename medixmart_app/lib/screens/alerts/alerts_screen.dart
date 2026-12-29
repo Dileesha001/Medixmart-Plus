@@ -74,21 +74,7 @@ class _AlertsScreenState extends State<AlertsScreen> {
 
   void _showSnackBar(String message, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(
-            message,
-            style: MmTypography.bodyMedium.copyWith(
-              color: MmColors.textOnBrand,
-            ),
-          ),
-          backgroundColor: isError ? MmColors.bgDanger : MmColors.textPrimary,
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 3),
-        ),
-      );
+    showMmSnackBar(context, message, isError: isError);
   }
 
   Future<void> _handleResolve(AlertModel alert) async {
@@ -152,7 +138,10 @@ class _AlertsScreenState extends State<AlertsScreen> {
         final areaWidth = constraints.maxWidth;
         final isCompact = areaWidth < _AlertsBreakpoints.compactPadding;
         final horizontalPadding = isCompact ? MmSpacing.lg : MmSpacing.xxxl;
-        final singleRowHeader = areaWidth >= _AlertsBreakpoints.headerSingleRow;
+        final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final singleRowHeader = areaWidth >=
+            _AlertsBreakpoints.headerSingleRow *
+                (textScale > 1.0 ? textScale : 1.0);
         final bodyContentWidth =
             math.max(0.0, areaWidth - (horizontalPadding * 2));
 
@@ -182,26 +171,33 @@ class _AlertsScreenState extends State<AlertsScreen> {
 
             // Scrollable Body
             Expanded(
-              child: SingleChildScrollView(
-                padding: EdgeInsets.symmetric(
-                  horizontal: horizontalPadding,
-                  vertical: isCompact ? MmSpacing.lg : MmSpacing.xxl,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildSummaryStrip(
-                      provider: provider,
-                      availableWidth: bodyContentWidth,
-                    ),
-                    const SizedBox(height: MmSpacing.lg),
-                    _buildFilterToolbar(provider),
-                    const SizedBox(height: MmSpacing.lg),
-                    _buildFeedSurface(
-                      provider: provider,
-                      availableWidth: bodyContentWidth,
-                    ),
-                  ],
+              child: RefreshIndicator(
+                key: const Key('alerts_refresh_indicator'),
+                color: MmColors.bgBrand,
+                backgroundColor: MmColors.bgSurface,
+                onRefresh: () => provider.refresh(),
+                child: SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: horizontalPadding,
+                    vertical: isCompact ? MmSpacing.lg : MmSpacing.xxl,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _buildSummaryStrip(
+                        provider: provider,
+                        availableWidth: bodyContentWidth,
+                      ),
+                      const SizedBox(height: MmSpacing.lg),
+                      _buildFilterToolbar(provider),
+                      const SizedBox(height: MmSpacing.lg),
+                      _buildFeedSurface(
+                        provider: provider,
+                        availableWidth: bodyContentWidth,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -213,7 +209,7 @@ class _AlertsScreenState extends State<AlertsScreen> {
 
   Widget _buildMenuButton() {
     return Padding(
-      padding: const EdgeInsets.only(right: MmSpacing.sm),
+      padding: const EdgeInsets.only(right: MmSpacing.xs),
       child: IconButton(
         key: const Key('dashboard_menu_button'),
         tooltip: 'Open navigation menu',
@@ -224,9 +220,9 @@ class _AlertsScreenState extends State<AlertsScreen> {
           color: MmColors.iconPrimary,
         ),
         style: IconButton.styleFrom(
-          minimumSize: const Size(36, 36),
+          minimumSize: const Size(48, 48),
           padding: EdgeInsets.zero,
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          tapTargetSize: MaterialTapTargetSize.padded,
         ),
       ),
     );
@@ -298,7 +294,12 @@ class _AlertsScreenState extends State<AlertsScreen> {
             color: MmColors.iconPrimary,
           ),
           style: IconButton.styleFrom(
-            minimumSize: const Size(36, 36),
+            minimumSize: widget.showMenuButton
+                ? const Size(48, 48)
+                : const Size(36, 36),
+            tapTargetSize: widget.showMenuButton
+                ? MaterialTapTargetSize.padded
+                : MaterialTapTargetSize.shrinkWrap,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(MmRadius.md),
               side: const BorderSide(
@@ -468,22 +469,25 @@ class _AlertsScreenState extends State<AlertsScreen> {
               width: MmElevation.strokeThin,
             ),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _SegmentPillButton(
-                key: const Key('alerts_status_active'),
-                label: 'Active',
-                isSelected: !provider.showResolved,
-                onTap: () => provider.setShowResolved(false),
-              ),
-              _SegmentPillButton(
-                key: const Key('alerts_status_resolved'),
-                label: 'Resolved',
-                isSelected: provider.showResolved,
-                onTap: () => provider.setShowResolved(true),
-              ),
-            ],
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _SegmentPillButton(
+                  key: const Key('alerts_status_active'),
+                  label: 'Active',
+                  isSelected: !provider.showResolved,
+                  onTap: () => provider.setShowResolved(false),
+                ),
+                _SegmentPillButton(
+                  key: const Key('alerts_status_resolved'),
+                  label: 'Resolved',
+                  isSelected: provider.showResolved,
+                  onTap: () => provider.setShowResolved(true),
+                ),
+              ],
+            ),
           ),
         ),
 

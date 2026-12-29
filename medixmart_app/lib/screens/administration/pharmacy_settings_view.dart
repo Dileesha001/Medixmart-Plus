@@ -206,7 +206,9 @@ class _PharmacySettingsViewState extends State<PharmacySettingsView> {
       _populateForm(liveSettings);
     }
 
-    final useDesktopSplit = widget.areaWidth >= 1040;
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final useDesktopSplit =
+        widget.areaWidth >= 1040 * (textScale > 1.0 ? textScale : 1.0);
     final pharmacyCard = _buildPharmacyConfigurationCard(
       provider: provider,
       staffProvider: staffProvider,

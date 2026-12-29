@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:medixmart_app/config/api_config.dart';
+import 'package:medixmart_app/config/app_release_info.dart';
 import 'package:medixmart_app/config/app_theme.dart';
 import 'package:medixmart_app/models/admin_models.dart';
 import 'package:medixmart_app/models/staff_user_model.dart';
@@ -476,6 +477,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('server_connection_card')), findsOneWidget);
     expect(find.byKey(const Key('pharmacy_settings_card')), findsNothing);
+    expect(find.byKey(const Key('app_release_version_text')), findsOneWidget);
+    expect(
+      find.text(
+        '${AppReleaseInfo.appName} · ${AppReleaseInfo.formattedDisplayVersion}',
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets(
@@ -834,5 +842,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('server_connection_card')), findsOneWidget);
     expect(find.byKey(const Key('pharmacy_settings_card')), findsOneWidget);
+    expect(find.byKey(const Key('app_release_version_text')), findsOneWidget);
   });
 }

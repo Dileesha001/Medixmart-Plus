@@ -195,6 +195,36 @@ class MmErrorState extends StatelessWidget {
   }
 }
 
+/// Displays a standardized floating Medixmart Plus feedback SnackBar.
+///
+/// Clears any active SnackBar first so rapid user actions never queue stale
+/// messages. Uses [MmColors.bgDanger] for errors and [MmColors.textPrimary]
+/// for neutral/confirmation messages.
+void showMmSnackBar(
+  BuildContext context,
+  String message, {
+  bool isError = false,
+  Duration? duration,
+}) {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  if (messenger == null) return;
+  messenger
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        content: Text(
+          message,
+          style: MmTypography.bodyMedium.copyWith(
+            color: MmColors.textOnBrand,
+          ),
+        ),
+        backgroundColor: isError ? MmColors.bgDanger : MmColors.textPrimary,
+        behavior: SnackBarBehavior.floating,
+        duration: duration ?? Duration(seconds: isError ? 4 : 3),
+      ),
+    );
+}
+
 /// Shows a Medixmart Plus confirmation dialog and returns `true` if confirmed.
 Future<bool> showMmConfirmDialog(
   BuildContext context, {
@@ -219,11 +249,11 @@ Future<bool> showMmConfirmDialog(
         ),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 440),
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(MmSpacing.xxl),
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(title, style: MmTypography.headingH3),
                 const SizedBox(height: MmSpacing.sm),
@@ -234,8 +264,10 @@ Future<bool> showMmConfirmDialog(
                   ),
                 ),
                 const SizedBox(height: MmSpacing.xxl),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: MmSpacing.sm,
+                  runSpacing: MmSpacing.sm,
                   children: [
                     MmButton(
                       label: cancelLabel,
@@ -243,7 +275,6 @@ Future<bool> showMmConfirmDialog(
                       size: MmButtonSize.medium,
                       onPressed: () => Navigator.of(dialogContext).pop(false),
                     ),
-                    const SizedBox(width: MmSpacing.sm),
                     MmButton(
                       label: confirmLabel,
                       variant: confirmVariant,

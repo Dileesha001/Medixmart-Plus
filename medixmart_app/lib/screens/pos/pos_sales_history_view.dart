@@ -399,7 +399,12 @@ class _PosSalesHistoryViewState extends State<PosSalesHistoryView> {
               ),
             LayoutBuilder(
               builder: (context, constraints) {
-                final tableWidth = math.max(constraints.maxWidth, 960.0);
+                final textScale =
+                    MediaQuery.textScalerOf(context).scale(14) / 14;
+                final tableWidth = math.max(
+                  constraints.maxWidth,
+                  960.0 * (textScale > 1.0 ? textScale : 1.0),
+                );
                 return SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: SizedBox(
@@ -457,8 +462,11 @@ class _PosSalesHistoryViewState extends State<PosSalesHistoryView> {
                 horizontal: MmSpacing.xl,
                 vertical: MmSpacing.md,
               ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: MmSpacing.md,
+                runSpacing: MmSpacing.sm,
                 children: [
                   Text(
                     'Showing $startIdx–$endIdx of ${pag.totalRecords} invoices · Page ${pag.page} of ${pag.totalPages}',
@@ -466,8 +474,10 @@ class _PosSalesHistoryViewState extends State<PosSalesHistoryView> {
                       color: MmColors.textSecondary,
                     ),
                   ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: MmSpacing.sm,
+                    runSpacing: MmSpacing.xs,
                     children: [
                       MmButton(
                         key: const Key('sales_history_prev_page'),
@@ -480,7 +490,7 @@ class _PosSalesHistoryViewState extends State<PosSalesHistoryView> {
                       ),
                       Padding(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: MmSpacing.md,
+                          horizontal: MmSpacing.xs,
                         ),
                         child: Text(
                           '${pag.page} / ${pag.totalPages}',
@@ -527,8 +537,11 @@ class _PosSalesHistoryViewState extends State<PosSalesHistoryView> {
         ],
         if (pag.totalPages > 1) ...[
           const SizedBox(height: MmSpacing.lg),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: MmSpacing.sm,
+            runSpacing: MmSpacing.sm,
             children: [
               MmButton(
                 label: 'Previous',
@@ -728,20 +741,20 @@ class SalesHistoryMobileCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: MmSpacing.sm,
+            runSpacing: MmSpacing.xs,
             children: [
-              Expanded(
-                child: Text(
-                  sale.invoiceNumber,
-                  style: MmTypography.codeMono.copyWith(
-                    color: MmColors.textPrimary,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+              Text(
+                sale.invoiceNumber,
+                style: MmTypography.codeMono.copyWith(
+                  color: MmColors.textPrimary,
                 ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-              const SizedBox(width: MmSpacing.sm),
               StatusBadge(
                 label: sale.paymentStatus.label,
                 tone: paymentStatusTone(sale.paymentStatus),
@@ -755,12 +768,15 @@ class SalesHistoryMobileCard extends StatelessWidget {
             style: MmTypography.bodySmall.copyWith(
               color: MmColors.textSecondary,
             ),
-            maxLines: 1,
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
           const SizedBox(height: MmSpacing.sm),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: MmSpacing.sm,
+            runSpacing: MmSpacing.xs,
             children: [
               Text(
                 MmFormatters.currencyLkr(sale.totalAmount),

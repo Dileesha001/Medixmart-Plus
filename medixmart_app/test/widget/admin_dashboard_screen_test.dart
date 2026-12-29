@@ -26,6 +26,7 @@ import 'package:medixmart_app/services/auth_service.dart';
 import 'package:medixmart_app/services/medicine_service.dart';
 import 'package:medixmart_app/services/sale_service.dart';
 import 'package:medixmart_app/services/supplier_service.dart';
+import 'package:medixmart_app/widgets/data_table_row.dart';
 import 'package:provider/provider.dart';
 
 class _StubMedicineService extends MedicineService {
@@ -557,7 +558,7 @@ void main() {
         findsNothing,
       );
 
-      // 2. Mobile (390x844) with zero overflow, secondary date/pill row & scroll hint
+      // 2. Mobile (390x844) with zero overflow, secondary date/pill row & mobile watchlist cards
       tester.view.physicalSize = const Size(390, 844);
       await tester.pumpAndSettle();
 
@@ -567,6 +568,21 @@ void main() {
       expect(find.text('Sat, 05 Dec 2026'), findsOneWidget);
       expect(find.text('Updated 17:15'), findsOneWidget);
       expect(find.text('Rs. 4,150.00'), findsOneWidget);
+      expect(
+        find.byKey(const Key('dashboard_watchlist_mobile_list')),
+        findsOneWidget,
+      );
+      expect(find.byType(InventoryWatchlistMobileCard), findsNWidgets(3));
+      expect(
+        find.byKey(const Key('dashboard_watchlist_scroll_hint')),
+        findsNothing,
+      );
+
+      // 3. Tablet (800x900) keeps horizontal-scroll table with scroll hint
+      tester.view.physicalSize = const Size(800, 900);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(InventoryWatchlistRow), findsNWidgets(3));
       expect(
         find.byKey(const Key('dashboard_watchlist_scroll_hint')),
         findsOneWidget,
@@ -1757,6 +1773,131 @@ void main() {
       retryHeaderDashboard.dispose();
       alertProvider.dispose();
       posProvider.dispose();
+      authProvider.dispose();
+    });
+
+    testWidgets(
+        'pull-to-refresh on live Dashboard triggers fresh sales, watchlist, and alert loads',
+        (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var salesFetches = 0;
+      var medicineFetches = 0;
+      final alertService = _LiveFakeAlertService(
+        summary: const AlertSummary(
+          totalActive: 1,
+          dangerCount: 0,
+          warningCount: 1,
+          infoCount: 0,
+          lowStockCount: 1,
+          expiringSoonCount: 0,
+          expiredCount: 0,
+        ),
+        alerts: const [],
+      );
+      final saleService = _LiveFakeSaleService(
+        onFetchSales: (_) async {
+          salesFetches++;
+          return const PaginatedResponse(
+            items: [],
+            pagination: PaginationMeta(
+              page: 1,
+              limit: 100,
+              totalRecords: 0,
+              totalPages: 1,
+              hasNextPage: false,
+              hasPrevPage: false,
+            ),
+          );
+        },
+      );
+      final medicineService = _LiveFakeMedicineService(
+        onFetchMedicines: () async {
+          medicineFetches++;
+          return const PaginatedResponse(
+            items: [
+              MedicineModel(
+                id: 42,
+                categoryId: 1,
+                categoryName: 'Analgesics',
+                name: 'Mobile Pull Panadol',
+                sellingPrice: 120,
+                availableStock: 25,
+              ),
+            ],
+            pagination: PaginationMeta(
+              page: 1,
+              limit: 50,
+              totalRecords: 1,
+              totalPages: 1,
+              hasNextPage: false,
+              hasPrevPage: false,
+            ),
+          );
+        },
+      );
+
+      final authProvider = AuthProvider(
+        authService: const _NoOpAuthService(),
+        tokenStorage: _InMemoryTestTokenStorage({
+          'medixmart_jwt_token': 'test.jwt.token',
+        }),
+        initialStatus: AuthStatus.authenticated,
+        initialUser: const UserModel(id: 1, username: 'admin', role: 'admin'),
+        initialToken: 'test.jwt.token',
+      );
+
+      final dashboardProvider = DashboardProvider(
+        saleService: saleService,
+        medicineService: medicineService,
+        alertService: alertService,
+        autoRefreshInterval: null,
+      );
+      final alertProvider = AlertProvider(service: alertService);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<AuthProvider>.value(value: authProvider),
+            ChangeNotifierProvider<DashboardProvider>.value(
+              value: dashboardProvider,
+            ),
+            ChangeNotifierProvider<AlertProvider>.value(value: alertProvider),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const AdminDashboardScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final initialSales = salesFetches;
+      final initialMedicines = medicineFetches;
+      final initialAlerts = alertService.summaryFetchCount;
+
+      expect(
+        find.byKey(const Key('dashboard_refresh_indicator')),
+        findsOneWidget,
+      );
+
+      await tester.fling(
+        find.byType(SingleChildScrollView).first,
+        const Offset(0, 400),
+        1000,
+      );
+      await tester.pumpAndSettle();
+
+      expect(salesFetches, greaterThan(initialSales));
+      expect(medicineFetches, greaterThan(initialMedicines));
+      expect(alertService.summaryFetchCount, greaterThan(initialAlerts));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      dashboardProvider.dispose();
+      alertProvider.dispose();
       authProvider.dispose();
     });
   });

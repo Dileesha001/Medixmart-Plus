@@ -79,15 +79,17 @@ class AdminWorkspaceProvider extends ChangeNotifier {
   }
 
   Future<void> ensureSettingsLoaded() async {
-    if (_hasLoadedSettings || _isLoadingSettings) return;
+    if (_hasLoadedSettings || _isLoadingSettings || _isSavingSettings) return;
     await _loadSettings(initial: true);
   }
 
   Future<void> refreshSettings() async {
+    if (_isSavingSettings) return;
     await _loadSettings(initial: !_hasLoadedSettings);
   }
 
   Future<void> _loadSettings({required bool initial}) async {
+    if (_isSavingSettings) return;
     final seq = ++_settingsSeq;
     final epoch = _resetEpoch;
 
@@ -132,8 +134,12 @@ class AdminWorkspaceProvider extends ChangeNotifier {
     try {
       final result = await _service.updateSettings(updated);
       if (epoch != _resetEpoch) return null;
+      _settingsSeq++;
+      _isLoadingSettings = false;
+      _isRefreshingSettings = false;
       _settings = result.settings;
       _hasLoadedSettings = true;
+      _settingsError = null;
       _auditLogsStale = true;
       return result;
     } finally {

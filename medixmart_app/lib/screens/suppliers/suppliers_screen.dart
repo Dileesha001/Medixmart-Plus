@@ -115,21 +115,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
 
   void _showSnackBar(String message, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(
-            message,
-            style: MmTypography.bodyMedium.copyWith(
-              color: MmColors.textOnBrand,
-            ),
-          ),
-          backgroundColor: isError ? MmColors.bgDanger : MmColors.textPrimary,
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 3),
-        ),
-      );
+    showMmSnackBar(context, message, isError: isError);
   }
 
   Future<void> _openSupplierForm({SupplierModel? supplier}) async {
@@ -238,22 +224,29 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
 
             // Scrollable Body
             Expanded(
-              child: SingleChildScrollView(
-                padding: EdgeInsets.symmetric(
-                  horizontal: horizontalPadding,
-                  vertical: isCompact ? MmSpacing.lg : MmSpacing.xxl,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildFilterToolbar(provider),
-                    const SizedBox(height: MmSpacing.lg),
-                    _buildDirectorySurface(
-                      provider: provider,
-                      isAdmin: isAdmin,
-                      availableWidth: bodyContentWidth,
-                    ),
-                  ],
+              child: RefreshIndicator(
+                key: const Key('suppliers_refresh_indicator'),
+                color: MmColors.bgBrand,
+                backgroundColor: MmColors.bgSurface,
+                onRefresh: () => provider.refresh(),
+                child: SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: horizontalPadding,
+                    vertical: isCompact ? MmSpacing.lg : MmSpacing.xxl,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _buildFilterToolbar(provider),
+                      const SizedBox(height: MmSpacing.lg),
+                      _buildDirectorySurface(
+                        provider: provider,
+                        isAdmin: isAdmin,
+                        availableWidth: bodyContentWidth,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -265,7 +258,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
 
   Widget _buildMenuButton() {
     return Padding(
-      padding: const EdgeInsets.only(right: MmSpacing.sm),
+      padding: const EdgeInsets.only(right: MmSpacing.xs),
       child: IconButton(
         key: const Key('dashboard_menu_button'),
         tooltip: 'Open navigation menu',
@@ -276,9 +269,9 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
           color: MmColors.iconPrimary,
         ),
         style: IconButton.styleFrom(
-          minimumSize: const Size(36, 36),
+          minimumSize: const Size(48, 48),
           padding: EdgeInsets.zero,
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          tapTargetSize: MaterialTapTargetSize.padded,
         ),
       ),
     );
@@ -343,7 +336,12 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
             color: MmColors.iconPrimary,
           ),
           style: IconButton.styleFrom(
-            minimumSize: const Size(36, 36),
+            minimumSize: widget.showMenuButton
+                ? const Size(48, 48)
+                : const Size(36, 36),
+            tapTargetSize: widget.showMenuButton
+                ? MaterialTapTargetSize.padded
+                : MaterialTapTargetSize.shrinkWrap,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(MmRadius.md),
               side: const BorderSide(
@@ -449,32 +447,36 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
               width: MmElevation.strokeThin,
             ),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _SupplierStatusSegment(
-                key: const Key('suppliers_status_active'),
-                label: 'Active',
-                isSelected:
-                    provider.statusFilter == SupplierStatusFilter.active,
-                onTap: () =>
-                    provider.setStatusFilter(SupplierStatusFilter.active),
-              ),
-              _SupplierStatusSegment(
-                key: const Key('suppliers_status_inactive'),
-                label: 'Inactive',
-                isSelected:
-                    provider.statusFilter == SupplierStatusFilter.inactive,
-                onTap: () =>
-                    provider.setStatusFilter(SupplierStatusFilter.inactive),
-              ),
-              _SupplierStatusSegment(
-                key: const Key('suppliers_status_all'),
-                label: 'All',
-                isSelected: provider.statusFilter == SupplierStatusFilter.all,
-                onTap: () => provider.setStatusFilter(SupplierStatusFilter.all),
-              ),
-            ],
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _SupplierStatusSegment(
+                  key: const Key('suppliers_status_active'),
+                  label: 'Active',
+                  isSelected:
+                      provider.statusFilter == SupplierStatusFilter.active,
+                  onTap: () =>
+                      provider.setStatusFilter(SupplierStatusFilter.active),
+                ),
+                _SupplierStatusSegment(
+                  key: const Key('suppliers_status_inactive'),
+                  label: 'Inactive',
+                  isSelected:
+                      provider.statusFilter == SupplierStatusFilter.inactive,
+                  onTap: () =>
+                      provider.setStatusFilter(SupplierStatusFilter.inactive),
+                ),
+                _SupplierStatusSegment(
+                  key: const Key('suppliers_status_all'),
+                  label: 'All',
+                  isSelected: provider.statusFilter == SupplierStatusFilter.all,
+                  onTap: () =>
+                      provider.setStatusFilter(SupplierStatusFilter.all),
+                ),
+              ],
+            ),
           ),
         ),
 

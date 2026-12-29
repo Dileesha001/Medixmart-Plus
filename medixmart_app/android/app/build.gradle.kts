@@ -1,11 +1,140 @@
+import java.io.File
+import java.io.FileInputStream
+import java.util.Properties
+import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.TaskAction
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+abstract class GenerateReleaseNetworkSecurityConfigTask : DefaultTask() {
+    @get:Input
+    abstract val approvedHost: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val hostValue = approvedHost.get().trim()
+        val xmlDir = outputDir.get().asFile.resolve("xml")
+        xmlDir.mkdirs()
+        val xmlFile = xmlDir.resolve("network_security_config.xml")
+        val domainBlock = if (hostValue.isNotEmpty()) {
+            "    <domain-config cleartextTrafficPermitted=\"true\">\n" +
+                "        <domain includeSubdomains=\"false\">$hostValue</domain>\n" +
+                "    </domain-config>\n"
+        } else {
+            ""
+        }
+        val content = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<network-security-config>\n" +
+            "    <base-config cleartextTrafficPermitted=\"false\">\n" +
+            "        <trust-anchors>\n" +
+            "            <certificates src=\"system\" />\n" +
+            "        </trust-anchors>\n" +
+            "    </base-config>\n" +
+            domainBlock +
+            "</network-security-config>\n"
+        xmlFile.writeText(content, Charsets.UTF_8)
+    }
+}
+
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+var resolvedStoreFile: File? = null
+var hasReleaseSigning = false
+
+if (keystorePropertiesFile.isFile) {
+    FileInputStream(keystorePropertiesFile).use { stream ->
+        keystoreProperties.load(stream)
+    }
+    val storeFilePath = keystoreProperties.getProperty("storeFile")?.trim().orEmpty()
+    val storePasswordValue = keystoreProperties.getProperty("storePassword")?.trim().orEmpty()
+    val keyAliasValue = keystoreProperties.getProperty("keyAlias")?.trim().orEmpty()
+    val keyPasswordValue = keystoreProperties.getProperty("keyPassword")?.trim().orEmpty()
+
+    if (storeFilePath.isNotEmpty() &&
+        storePasswordValue.isNotEmpty() &&
+        keyAliasValue.isNotEmpty() &&
+        keyPasswordValue.isNotEmpty()
+    ) {
+        val candidate = File(storeFilePath).let { file ->
+            if (file.isAbsolute) file else rootProject.file(storeFilePath)
+        }
+        if (candidate.isFile) {
+            resolvedStoreFile = candidate
+            hasReleaseSigning = true
+        }
+    }
+}
+
+val allowUnsignedDebugSigning =
+    (project.findProperty("allowUnsignedDebugSigning") as? String)
+        ?.equals("true", ignoreCase = true) == true
+
+val approvedCleartextHost =
+    (project.findProperty("approvedCleartextHost") as? String)?.trim().orEmpty()
+
+fun parseIpv4Octets(host: String): List<Int>? {
+    if (!Regex("^[0-9.]+$").matches(host)) return null
+    val parts = host.split('.')
+    if (parts.size != 4) return null
+    val octets = ArrayList<Int>(4)
+    for (part in parts) {
+        if (part.isEmpty() || part.length > 3) return null
+        val value = part.toIntOrNull() ?: return null
+        if (value !in 0..255) return null
+        octets.add(value)
+    }
+    return octets
+}
+
+if (approvedCleartextHost.isNotEmpty()) {
+    val looksLikeIpv4 = Regex("^[0-9.]+$").matches(approvedCleartextHost)
+    val ipv4Octets = parseIpv4Octets(approvedCleartextHost)
+    val validHostRegex = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
+    if ((looksLikeIpv4 && ipv4Octets == null) || !validHostRegex.matches(approvedCleartextHost)) {
+        throw GradleException(
+            "Invalid approvedCleartextHost property '$approvedCleartextHost'. " +
+                "Provide a single valid hostname or IPv4 address without scheme, port, or whitespace."
+        )
+    }
+    val disallowedEmulatorHosts = setOf("10.0.2.2", "localhost", "0.0.0.0")
+    val isIpv4Loopback = ipv4Octets != null && ipv4Octets[0] == 127
+    if ((approvedCleartextHost.lowercase() in disallowedEmulatorHosts || isIpv4Loopback) && !allowUnsignedDebugSigning) {
+        throw GradleException(
+            "approvedCleartextHost cannot be an emulator or loopback address ('$approvedCleartextHost') for production releases."
+        )
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val isReleasePackagingTask = allTasks.any { task ->
+        task.name.contains("Release", ignoreCase = false) &&
+            (task.name.startsWith("assemble") ||
+                task.name.startsWith("bundle") ||
+                task.name.startsWith("package"))
+    }
+    if (isReleasePackagingTask && !hasReleaseSigning && !allowUnsignedDebugSigning) {
+        throw GradleException(
+            "Missing valid Android release signing configuration at ${keystorePropertiesFile.absolutePath}. " +
+                "Follow deployment/android/README.md to create a private release keystore outside Git and configure android/key.properties, " +
+                "or pass -PallowUnsignedDebugSigning=true for local non-production smoke tests only."
+        )
+    }
+}
+
 android {
-    namespace = "com.example.medixmart_app"
+    namespace = "lk.medixmart.plus"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -15,26 +144,45 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.example.medixmart_app"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
+        applicationId = "lk.medixmart.plus"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = resolvedStoreFile
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
+    }
+}
+
+if (approvedCleartextHost.isNotEmpty()) {
+    androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+        val taskName = "generate${variant.name.replaceFirstChar { it.uppercaseChar() }}NetworkSecurityConfig"
+        val genTask = tasks.register<GenerateReleaseNetworkSecurityConfigTask>(taskName) {
+            approvedHost.set(approvedCleartextHost)
+        }
+        variant.sources.res?.addGeneratedSourceDirectory(
+            genTask,
+            GenerateReleaseNetworkSecurityConfigTask::outputDir,
+        )
     }
 }
 

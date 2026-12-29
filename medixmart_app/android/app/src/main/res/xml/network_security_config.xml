@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Medixmart Plus Android Network Security Configuration (Production Default).
+
+  Production builds default strictly to HTTPS (cleartextTrafficPermitted="false").
+  When deployment/android/build-release.ps1 builds a LAN HTTP release targeting
+  an approved pharmacy server IP/host (e.g. 192.168.1.100:3000), Gradle
+  generates a release-scoped network_security_config.xml permitting cleartext
+  HTTP ONLY to that single approved host while continuing to block all other
+  cleartext HTTP destinations.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

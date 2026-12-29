@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show TargetPlatform;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:medixmart_app/config/api_config.dart';
+import 'package:medixmart_app/config/app_release_info.dart';
 import 'package:medixmart_app/models/admin_models.dart';
+import 'package:medixmart_app/models/api_exception.dart';
 import 'package:medixmart_app/providers/admin_workspace_provider.dart';
 import 'package:medixmart_app/providers/auth_provider.dart';
 import 'package:medixmart_app/providers/server_config_provider.dart';
@@ -31,6 +34,7 @@ class _InMemoryStorage implements TokenStorage {
 void main() {
   tearDown(() {
     ApiConfig.customHost = '';
+    ApiConfig.resetDebugOverrides();
   });
 
   group('ApiConfig host validation & resolution', () {
@@ -62,6 +66,235 @@ void main() {
       expect(ApiConfig.validateHostInput('ftp://192.168.1.100'), isNotNull);
       expect(ApiConfig.validateHostInput('http://'), isNotNull);
       expect(ApiConfig.validateHostInput('192.168.1.100:99999'), isNotNull);
+    });
+
+    test(
+        'resolveDefaultBaseUrl applies valid compile-time host and falls back safely',
+        () {
+      expect(
+        ApiConfig.resolveDefaultBaseUrl(configuredHost: ''),
+        ApiConfig.platformDefaultBaseUrl,
+      );
+      expect(
+        ApiConfig.resolveDefaultBaseUrl(configuredHost: '192.168.1.100'),
+        'http://192.168.1.100:3000/api',
+      );
+      expect(
+        ApiConfig.resolveDefaultBaseUrl(configuredHost: '192.168.1.100:4000/'),
+        'http://192.168.1.100:4000/api',
+      );
+      expect(
+        ApiConfig.resolveDefaultBaseUrl(
+          configuredHost: 'https://pharmacy.local:8443/api/',
+        ),
+        'https://pharmacy.local:8443/api',
+      );
+      // Invalid build-time host falls back cleanly to platform default
+      expect(
+        ApiConfig.resolveDefaultBaseUrl(configuredHost: 'ftp://invalid host'),
+        ApiConfig.platformDefaultBaseUrl,
+      );
+    });
+
+    test(
+        'enforces Android release cleartext scoping and blocks emulator defaults',
+        () async {
+      // Development Android preserves emulator fallback (10.0.2.2)
+      expect(
+        ApiConfig.resolveDefaultBaseUrl(
+          configuredHost: '',
+          isRelease: false,
+          platform: TargetPlatform.android,
+        ),
+        'http://10.0.2.2:3000/api',
+      );
+
+      // Production Android without baked-in host never falls back to 10.0.2.2
+      ApiConfig.debugIsReleaseModeOverride = true;
+      ApiConfig.debugTargetPlatformOverride = TargetPlatform.android;
+      ApiConfig.debugConfiguredDefaultHostOverride = '';
+      ApiConfig.debugApprovedCleartextHostOverride = '';
+
+      expect(ApiConfig.defaultBaseUrl, isEmpty);
+      expect(ApiConfig.hasPlatformDefault, isFalse);
+      expect(ApiConfig.needsServerSetup, isTrue);
+
+      // HTTPS-only production Android rejects ALL HTTP, emulator, and full 127.0.0.0/8 loopback hosts
+      expect(
+        ApiConfig.validateHostInput('https://pharmacy.medixmart.lk'),
+        isNull,
+      );
+      // DNS names starting with '127.' must NOT be mistaken for 127.0.0.0/8 IPv4 loopback
+      expect(ApiConfig.isEmulatorOrLoopbackHost('127.example.org'), isFalse);
+      expect(
+        ApiConfig.validateHostInput('https://127.example.org'),
+        isNull,
+      );
+      expect(
+        ApiConfig.isEndpointPermitted(
+          Uri.parse('https://127.example.org/api/auth/login'),
+        ),
+        isTrue,
+      );
+
+      expect(ApiConfig.isEmulatorOrLoopbackHost('127.0.0.1'), isTrue);
+      expect(ApiConfig.isEmulatorOrLoopbackHost('127.0.0.2'), isTrue);
+      expect(ApiConfig.isEmulatorOrLoopbackHost('127.255.255.254'), isTrue);
+      expect(ApiConfig.validateHostInput('10.0.2.2:3000'), isNotNull);
+      expect(ApiConfig.validateHostInput('127.0.0.1:3000'), isNotNull);
+      expect(ApiConfig.validateHostInput('127.0.0.2:3000'), isNotNull);
+      expect(
+        ApiConfig.validateHostInput('https://127.255.255.254'),
+        isNotNull,
+      );
+      expect(
+        ApiConfig.isEndpointPermitted(
+          Uri.parse('https://127.255.255.254/api/auth/login'),
+        ),
+        isFalse,
+      );
+      expect(
+        ApiConfig.isEndpointPermitted(
+          Uri.parse('http://127.0.0.2:3000/api/auth/login'),
+        ),
+        isFalse,
+      );
+      expect(ApiConfig.validateHostInput('http://192.168.1.99:3000'), isNotNull);
+      expect(ApiConfig.validateHostInput('http://example.com'), isNotNull);
+
+      // Development Android still permits loopback/emulator addresses
+      expect(
+        ApiConfig.validateHostInput(
+          '127.0.0.2:3000',
+          isRelease: false,
+          platform: TargetPlatform.android,
+        ),
+        isNull,
+      );
+      expect(
+        ApiConfig.isEndpointPermitted(
+          Uri.parse('https://pharmacy.medixmart.lk/api/auth/login'),
+        ),
+        isTrue,
+      );
+      expect(
+        ApiConfig.isEndpointPermitted(
+          Uri.parse('http://example.com/api/auth/login'),
+        ),
+        isFalse,
+      );
+
+      // ApiClient blocks requests when unconfigured instead of hitting 10.0.2.2
+      final unconfiguredClient = ApiClient(
+        tokenStorage: _InMemoryStorage(),
+        httpClient: MockClient((_) async => throw StateError('must not send')),
+      );
+      await expectLater(
+        () => unconfiguredClient.get('/health', requiresAuth: false),
+        throwsA(
+          isA<ApiException>()
+              .having((e) => e.code, 'code', 'SERVER_NOT_CONFIGURED'),
+        ),
+      );
+
+      // Scoped LAN HTTP production Android permits ONLY the approved pharmacy host + HTTPS
+      ApiConfig.debugConfiguredDefaultHostOverride = '192.168.1.100:3000';
+      ApiConfig.debugApprovedCleartextHostOverride = '192.168.1.100';
+
+      expect(ApiConfig.defaultBaseUrl, 'http://192.168.1.100:3000/api');
+      expect(ApiConfig.needsServerSetup, isFalse);
+      expect(ApiConfig.validateHostInput('192.168.1.100:3000'), isNull);
+      expect(
+        ApiConfig.validateHostInput('http://192.168.1.100:3000'),
+        isNull,
+      );
+      expect(
+        ApiConfig.validateHostInput('https://backup.medixmart.lk'),
+        isNull,
+      );
+      expect(
+        ApiConfig.validateHostInput('http://192.168.1.99:3000'),
+        contains('192.168.1.100'),
+      );
+      expect(
+        ApiConfig.validateHostInput('http://unrelated.example.com'),
+        contains('192.168.1.100'),
+      );
+
+      // Outbound ApiClient & health probe reject unrelated HTTP destination
+      final restrictedClient = ApiClient(
+        tokenStorage: _InMemoryStorage(),
+        baseUrlOverride: 'http://unrelated.example.com/api',
+        httpClient: MockClient((_) async => throw StateError('must not send')),
+      );
+      await expectLater(
+        () => restrictedClient.get('/medicines', requiresAuth: false),
+        throwsA(
+          isA<ApiException>()
+              .having((e) => e.code, 'code', 'UNAPPROVED_CLEARTEXT_HOST'),
+        ),
+      );
+
+      final healthService = AdminSettingsService(
+        ApiClient(tokenStorage: _InMemoryStorage()),
+        healthHttpClient:
+            MockClient((_) async => throw StateError('must not send')),
+      );
+      final blockedProbe = await healthService.checkServerHealth(
+        candidateHost: 'http://unrelated.example.com:3000',
+      );
+      expect(blockedProbe.probeStatus, ServerProbeStatus.unreachable);
+      expect(blockedProbe.message, contains('192.168.1.100'));
+
+      // Stored tampered unapproved HTTP host is ignored on startup restore
+      final tamperedStorage = _InMemoryStorage({
+        ServerConfigProvider.storageKey: 'http://unrelated.example.com:3000',
+      });
+      final provider = ServerConfigProvider(
+        storage: tamperedStorage,
+        service: healthService,
+      );
+      await provider.loadSavedHost();
+      expect(provider.customHost, isEmpty);
+      expect(provider.effectiveBaseUrl, 'http://192.168.1.100:3000/api');
+    });
+  });
+
+  group('AppReleaseInfo formatting', () {
+    test('formats release, dev, custom, and fallback version labels cleanly',
+        () {
+      expect(
+        AppReleaseInfo.formatVersion(
+          version: '1.0.0',
+          buildNumber: '1',
+          channel: 'release',
+        ),
+        'v1.0.0 (Build 1)',
+      );
+      expect(
+        AppReleaseInfo.formatVersion(
+          version: '1.2.3',
+          buildNumber: '14',
+          channel: 'dev',
+        ),
+        'v1.2.3 (Build 14) · dev',
+      );
+      expect(
+        AppReleaseInfo.formatVersion(
+          version: '1.2.3',
+          buildNumber: '14',
+          channel: 'smoke',
+        ),
+        'v1.2.3 (Build 14) · smoke',
+      );
+      expect(
+        AppReleaseInfo.formatVersion(
+          version: ' ',
+          buildNumber: '',
+        ),
+        'v1.0.0 (Build 1)',
+      );
+      expect(AppReleaseInfo.appName, 'Medixmart Plus');
     });
   });
 
@@ -394,6 +627,221 @@ void main() {
       expect(provider.settings, isNull);
       expect(provider.auditLogs, isEmpty);
       expect(provider.activeTab, AdminWorkspaceTab.staffAndSecurity);
+    });
+
+    test(
+        'saveSettings invalidates delayed settings reads and clears loading/refreshing flags',
+        () async {
+      final storage = _InMemoryStorage({
+        AuthProvider.tokenStorageKey: 'admin-jwt-token',
+      });
+
+      final delayedRefreshStarted = Completer<void>();
+      final delayedRefreshCompleter = Completer<http.Response>();
+      var getCount = 0;
+
+      final mockClient = MockClient((request) async {
+        if (request.method == 'GET' &&
+            request.url.path == '/api/admin/settings') {
+          getCount++;
+          if (getCount == 1) {
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'data': {
+                  'settings': {
+                    'id': 1,
+                    'pharmacy_name': 'Old',
+                    'default_reorder_level': 10,
+                    'expiry_alert_months': 7,
+                    'currency_code': 'LKR',
+                  },
+                },
+              }),
+              200,
+            );
+          }
+          if (!delayedRefreshStarted.isCompleted) {
+            delayedRefreshStarted.complete();
+          }
+          return delayedRefreshCompleter.future;
+        }
+        if (request.method == 'PUT' &&
+            request.url.path == '/api/admin/settings') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'message': 'Pharmacy settings updated successfully.',
+                'settings': {
+                  'id': 1,
+                  ...body,
+                },
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+
+      final apiClient = ApiClient(
+        httpClient: mockClient,
+        tokenStorage: storage,
+        baseUrlOverride: 'http://127.0.0.1:3000/api',
+      );
+      final provider = AdminWorkspaceProvider(
+        service: AdminSettingsService(apiClient),
+      );
+
+      // 1. Load initial settings ("Old")
+      await provider.ensureSettingsLoaded();
+      expect(provider.settings?.pharmacyName, 'Old');
+
+      // 2. Start a delayed refreshSettings() that stays in flight
+      final refreshFuture = provider.refreshSettings();
+      await delayedRefreshStarted.future;
+      expect(provider.isRefreshingSettings, isTrue);
+
+      // 3. Complete saveSettings() with "New" before the refresh resolves
+      final saveRes = await provider.saveSettings(
+        provider.settings!.copyWith(pharmacyName: 'New'),
+      );
+      expect(saveRes?.settings.pharmacyName, 'New');
+      expect(provider.settings?.pharmacyName, 'New');
+      expect(provider.isSavingSettings, isFalse);
+      expect(provider.isLoadingSettings, isFalse);
+      expect(provider.isRefreshingSettings, isFalse);
+
+      // 4. Resolve the original delayed fetch with "Old"
+      delayedRefreshCompleter.complete(
+        http.Response(
+          jsonEncode({
+            'success': true,
+            'data': {
+              'settings': {
+                'id': 1,
+                'pharmacy_name': 'Old',
+                'default_reorder_level': 10,
+                'expiry_alert_months': 7,
+                'currency_code': 'LKR',
+              },
+            },
+          }),
+          200,
+        ),
+      );
+      await refreshFuture;
+
+      // Saved value survives and both spinner flags remain cleared
+      expect(provider.settings?.pharmacyName, 'New');
+      expect(provider.isLoadingSettings, isFalse);
+      expect(provider.isRefreshingSettings, isFalse);
+      expect(provider.settingsError, isNull);
+    });
+
+    test(
+        'saveSettings clears initial isLoadingSettings when an uncompleted initial fetch resolves late, and blocks concurrent refreshes while saving',
+        () async {
+      final storage = _InMemoryStorage({
+        AuthProvider.tokenStorageKey: 'admin-jwt-token',
+      });
+
+      final initialFetchStarted = Completer<void>();
+      final delayedInitialFetch = Completer<http.Response>();
+      final delayedSave = Completer<http.Response>();
+      var getCount = 0;
+
+      final mockClient = MockClient((request) async {
+        if (request.method == 'GET' &&
+            request.url.path == '/api/admin/settings') {
+          getCount++;
+          if (!initialFetchStarted.isCompleted) {
+            initialFetchStarted.complete();
+          }
+          return delayedInitialFetch.future;
+        }
+        if (request.method == 'PUT' &&
+            request.url.path == '/api/admin/settings') {
+          return delayedSave.future;
+        }
+        return http.Response('{}', 404);
+      });
+
+      final apiClient = ApiClient(
+        httpClient: mockClient,
+        tokenStorage: storage,
+        baseUrlOverride: 'http://127.0.0.1:3000/api',
+      );
+      final provider = AdminWorkspaceProvider(
+        service: AdminSettingsService(apiClient),
+      );
+
+      // Start a delayed initial load
+      final initialFuture = provider.ensureSettingsLoaded();
+      await initialFetchStarted.future;
+      expect(provider.isLoadingSettings, isTrue);
+      expect(getCount, 1);
+
+      // Start saveSettings() while initial load is pending
+      final saveFuture = provider.saveSettings(
+        const PharmacySettingsModel(
+          pharmacyName: 'New',
+          defaultReorderLevel: 12,
+          expiryAlertMonths: 7,
+          currencyCode: 'LKR',
+        ),
+      );
+      expect(provider.isSavingSettings, isTrue);
+
+      // Guard: refreshSettings() and ensureSettingsLoaded() must be no-ops while saving
+      await provider.refreshSettings();
+      await provider.ensureSettingsLoaded();
+      expect(getCount, 1);
+
+      // Complete saveSettings()
+      delayedSave.complete(
+        http.Response(
+          jsonEncode({
+            'success': true,
+            'data': {
+              'message': 'Pharmacy settings updated successfully.',
+              'settings': {
+                'id': 1,
+                'pharmacy_name': 'New',
+                'default_reorder_level': 12,
+                'expiry_alert_months': 7,
+                'currency_code': 'LKR',
+              },
+            },
+          }),
+          200,
+        ),
+      );
+      await saveFuture;
+
+      expect(provider.settings?.pharmacyName, 'New');
+      expect(provider.isSavingSettings, isFalse);
+      expect(provider.isLoadingSettings, isFalse);
+      expect(provider.isRefreshingSettings, isFalse);
+
+      // Even if the discarded initial fetch later fails with 500, state stays clean
+      delayedInitialFetch.complete(
+        http.Response(
+          jsonEncode({
+            'success': false,
+            'error': {'code': 'INTERNAL_ERROR', 'message': 'Stale failure'},
+          }),
+          500,
+        ),
+      );
+      await initialFuture;
+
+      expect(provider.settings?.pharmacyName, 'New');
+      expect(provider.isLoadingSettings, isFalse);
+      expect(provider.isRefreshingSettings, isFalse);
+      expect(provider.settingsError, isNull);
     });
   });
 }

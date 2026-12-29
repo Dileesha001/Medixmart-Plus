@@ -21,6 +21,7 @@ import '../../widgets/medicine_selector.dart';
 import '../../widgets/supplier_selector.dart';
 import '../../widgets/mm_button.dart';
 import '../../widgets/mm_date_picker_field.dart';
+import '../../widgets/mm_feedback_states.dart';
 import '../../widgets/mm_input_field.dart';
 
 class ReceiveStockScreen extends StatefulWidget {
@@ -131,13 +132,9 @@ class _ReceiveStockScreenState extends State<ReceiveStockScreen> {
       return '—';
     }
     final cents = BigInt.parse(_fixed(_cost).replaceAll('.', ''));
-    final digits =
-        (cents * BigInt.parse(_quantity.text)).toString().padLeft(3, '0');
-    final split = digits.length - 2;
-    final grouped = digits
-        .substring(0, split)
-        .replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
-    return 'Rs. $grouped.${digits.substring(split)}';
+    return MmFormatters.currencyLkrFromCents(
+      cents * BigInt.parse(_quantity.text),
+    );
   }
 
   void _preview() {
@@ -166,7 +163,6 @@ class _ReceiveStockScreenState extends State<ReceiveStockScreen> {
   Future<void> _save() async {
     FocusScope.of(context).unfocus();
     if (_saving || !_formKey.currentState!.validate()) return;
-    final messages = ScaffoldMessenger.of(context);
     final medicines = context.read<MedicineProvider>();
     final alerts = context.read<AlertProvider?>();
     final pos = context.read<PosProvider?>();
@@ -191,8 +187,7 @@ class _ReceiveStockScreenState extends State<ReceiveStockScreen> {
       dashboard?.markDirty();
       if (mounted) {
         _reset();
-        messages.showSnackBar(
-            SnackBar(content: Text('Stock saved. Batch ID #$id')));
+        showMmSnackBar(context, 'Stock saved. Batch ID #$id');
       }
     } on ApiException catch (e) {
       if (mounted) {
@@ -203,8 +198,11 @@ class _ReceiveStockScreenState extends State<ReceiveStockScreen> {
       return;
     } catch (_) {
       if (mounted) {
-        messages.showSnackBar(const SnackBar(
-            content: Text('Save not confirmed. Check stock before retrying.')));
+        showMmSnackBar(
+          context,
+          'Save not confirmed. Check stock before retrying.',
+          isError: true,
+        );
       }
       return;
     } finally {
@@ -397,10 +395,18 @@ class _ReceiveStockScreenState extends State<ReceiveStockScreen> {
                       onPressed: widget.onOpenDrawer,
                       tooltip: 'Open navigation menu',
                       icon: const Icon(Icons.menu),
+                      style: IconButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                        tapTargetSize: MaterialTapTargetSize.padded,
+                      ),
                     ),
                   Expanded(
-                      child: Text('Receive Batches',
-                          style: MmTypography.headingH2)),
+                    child: Text(
+                      'Receive Batches',
+                      style: MmTypography.headingH2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ],
               ),
             ),

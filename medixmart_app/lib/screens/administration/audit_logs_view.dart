@@ -247,7 +247,9 @@ class _AuditLogsViewState extends State<AuditLogsView> {
           // Toolbar: Search + Action Filter Chips + Limit Dropdown
           LayoutBuilder(
             builder: (context, constraints) {
-              final singleRow = constraints.maxWidth >= 820;
+              final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+              final singleRow = constraints.maxWidth >=
+                  820 * (textScale > 1.0 ? textScale : 1.0);
               final search = PosSearchBar(
                 key: const Key('audit_search_bar'),
                 placeholder: 'Search by actor, target, or event details...',

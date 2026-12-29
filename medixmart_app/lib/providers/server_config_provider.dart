@@ -42,6 +42,8 @@ class ServerConfigProvider extends ChangeNotifier {
 
   String get customHost => _customHost;
   bool get hasCustomHost => _customHost.isNotEmpty;
+  bool get hasDefaultServer => ApiConfig.hasPlatformDefault;
+  bool get needsServerSetup => !hasDefaultServer && !hasCustomHost;
   String get effectiveBaseUrl => ApiConfig.resolveBaseUrl(_customHost);
   String get defaultBaseUrl => ApiConfig.defaultBaseUrl;
   bool get isLoaded => _isLoaded;
@@ -133,9 +135,13 @@ class ServerConfigProvider extends ChangeNotifier {
     try {
       final stored = await _storage.read(storageKey);
       final normalized = (stored ?? '').trim();
-      if (ApiConfig.validateHostInput(normalized) == null) {
+      if (normalized.isNotEmpty &&
+          ApiConfig.validateHostInput(normalized, allowEmpty: false) == null) {
         _customHost = normalized;
         ApiConfig.customHost = normalized;
+      } else if (normalized.isEmpty) {
+        _customHost = '';
+        ApiConfig.customHost = '';
       }
     } catch (_) {
       // Keep current in-memory host if storage read fails.
@@ -147,7 +153,10 @@ class ServerConfigProvider extends ChangeNotifier {
 
   /// Validates [rawHost] without mutating global config.
   String? validateHost(String rawHost) {
-    final err = ApiConfig.validateHostInput(rawHost);
+    final err = ApiConfig.validateHostInput(
+      rawHost,
+      allowEmpty: hasDefaultServer,
+    );
     _validationError = err;
     _safeNotify();
     return err;
@@ -157,7 +166,10 @@ class ServerConfigProvider extends ChangeNotifier {
   /// omitted) via public `GET /api/health` without committing [candidateHost].
   Future<ServerHealthModel?> testConnection({String? candidateHost}) async {
     final target = candidateHost ?? _customHost;
-    final validation = ApiConfig.validateHostInput(target);
+    final validation = ApiConfig.validateHostInput(
+      target,
+      allowEmpty: hasDefaultServer,
+    );
     if (validation != null) {
       _validationError = validation;
       _safeNotify();
@@ -199,7 +211,10 @@ class ServerConfigProvider extends ChangeNotifier {
   /// back to the platform default.
   Future<bool> applyCustomHost(String rawHost) async {
     final trimmed = rawHost.trim();
-    final validation = ApiConfig.validateHostInput(trimmed);
+    final validation = ApiConfig.validateHostInput(
+      trimmed,
+      allowEmpty: hasDefaultServer,
+    );
     if (validation != null) {
       _validationError = validation;
       _safeNotify();

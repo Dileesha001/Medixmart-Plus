@@ -1,11 +1,11 @@
 {
-    "name": "medixmart_app",
-    "short_name": "medixmart_app",
+    "name": "Medixmart Plus",
+    "short_name": "Medixmart Plus",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#F8FAFC",
+    "theme_color": "#49944F",
+    "description": "Medixmart Plus pharmacy management system client.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

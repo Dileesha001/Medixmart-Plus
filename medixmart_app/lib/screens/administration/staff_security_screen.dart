@@ -124,6 +124,7 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
       case AdminWorkspaceTab.staffAndSecurity:
         await staffProvider?.refresh();
       case AdminWorkspaceTab.settings:
+        if (workspace?.isSavingSettings == true) return;
         await workspace?.refreshSettings();
       case AdminWorkspaceTab.auditLogs:
         await workspace?.refreshAuditLogs();
@@ -220,21 +221,7 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
 
   void _showSnackBar(String message, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(
-            message,
-            style: MmTypography.bodyMedium.copyWith(
-              color: MmColors.textOnBrand,
-            ),
-          ),
-          backgroundColor: isError ? MmColors.bgDanger : MmColors.textPrimary,
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 3),
-        ),
-      );
+    showMmSnackBar(context, message, isError: isError);
   }
 
   void _resetPasswordForm() {
@@ -489,10 +476,14 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final areaWidth = constraints.maxWidth;
-        final isCompact = areaWidth < _StaffBreakpoints.compactHeader;
+        final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final effectiveScale = textScale > 1.0 ? textScale : 1.0;
+        final isCompact =
+            areaWidth < _StaffBreakpoints.compactHeader * effectiveScale;
         final horizontalPadding = isCompact ? MmSpacing.lg : MmSpacing.xxxl;
         final verticalPadding = isCompact ? MmSpacing.lg : MmSpacing.xxl;
-        final useDesktopSplit = areaWidth >= _StaffBreakpoints.desktopSplit;
+        final useDesktopSplit =
+            areaWidth >= _StaffBreakpoints.desktopSplit * effectiveScale;
 
         final Widget tabBody;
         if (activeTab == AdminWorkspaceTab.settings) {
@@ -578,6 +569,19 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
           );
         }
 
+        final isSettingsSavePending = activeTab == AdminWorkspaceTab.settings &&
+            (workspaceProvider?.isSavingSettings ?? false);
+        final scrollBody = SingleChildScrollView(
+          physics: isAdmin
+              ? const AlwaysScrollableScrollPhysics()
+              : null,
+          padding: EdgeInsets.symmetric(
+            horizontal: horizontalPadding,
+            vertical: verticalPadding,
+          ),
+          child: tabBody,
+        );
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -589,13 +593,22 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
               staffProvider: staffProvider,
             ),
             Expanded(
-              child: SingleChildScrollView(
-                padding: EdgeInsets.symmetric(
-                  horizontal: horizontalPadding,
-                  vertical: verticalPadding,
-                ),
-                child: tabBody,
-              ),
+              child: isAdmin
+                  ? RefreshIndicator(
+                      key: const Key('admin_refresh_indicator'),
+                      color: MmColors.bgBrand,
+                      backgroundColor: MmColors.bgSurface,
+                      notificationPredicate: (notification) =>
+                          !isSettingsSavePending &&
+                          defaultScrollNotificationPredicate(notification),
+                      onRefresh: () => _handleRefreshCurrentTab(
+                        workspace: workspaceProvider,
+                        staffProvider: staffProvider,
+                        activeTab: activeTab,
+                      ),
+                      child: scrollBody,
+                    )
+                  : scrollBody,
             ),
           ],
         );
@@ -623,6 +636,10 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
             (workspaceProvider.isLoadingAuditLogs ||
                 workspaceProvider.isRefreshingAuditLogs),
     };
+
+    final isRefreshBlocked = isRefreshing ||
+        (activeTab == AdminWorkspaceTab.settings &&
+            (workspaceProvider?.isSavingSettings ?? false));
 
     if (isCompact) {
       return Container(
@@ -656,18 +673,21 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
                         key: const Key('dashboard_menu_button'),
                         onTap: widget.onOpenDrawer,
                         borderRadius: BorderRadius.circular(MmRadius.md),
-                        child: Padding(
-                          padding: const EdgeInsets.all(MmSpacing.xs),
-                          child: SvgPicture.asset(
-                            AppAssets.iconMenu,
-                            width: 20,
-                            height: 20,
+                        child: SizedBox(
+                          width: 48,
+                          height: 48,
+                          child: Center(
+                            child: SvgPicture.asset(
+                              AppAssets.iconMenu,
+                              width: 20,
+                              height: 20,
+                            ),
                           ),
                         ),
                       ),
                     ),
                   ),
-                  const SizedBox(width: MmSpacing.sm),
+                  const SizedBox(width: MmSpacing.xs),
                 ],
                 Expanded(
                   child: Text(
@@ -690,7 +710,7 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
                     color: Colors.transparent,
                     child: InkWell(
                       key: const Key('staff_refresh_button'),
-                      onTap: isRefreshing
+                      onTap: isRefreshBlocked
                           ? null
                           : () => _handleRefreshCurrentTab(
                                 workspace: workspaceProvider,
@@ -699,8 +719,8 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
                               ),
                       borderRadius: BorderRadius.circular(MmRadius.md),
                       child: Container(
-                        width: 34,
-                        height: 34,
+                        width: 48,
+                        height: 48,
                         alignment: Alignment.center,
                         decoration: BoxDecoration(
                           color: MmColors.bgSubtle,
@@ -772,18 +792,21 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
                   key: const Key('dashboard_menu_button'),
                   onTap: widget.onOpenDrawer,
                   borderRadius: BorderRadius.circular(MmRadius.md),
-                  child: Padding(
-                    padding: const EdgeInsets.all(MmSpacing.xs),
-                    child: SvgPicture.asset(
-                      AppAssets.iconMenu,
-                      width: 20,
-                      height: 20,
+                  child: SizedBox(
+                    width: 48,
+                    height: 48,
+                    child: Center(
+                      child: SvgPicture.asset(
+                        AppAssets.iconMenu,
+                        width: 20,
+                        height: 20,
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-            const SizedBox(width: MmSpacing.md),
+            const SizedBox(width: MmSpacing.sm),
           ],
           Expanded(
             child: Wrap(
@@ -827,11 +850,13 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
               variant: MmButtonVariant.secondary,
               size: MmButtonSize.medium,
               isLoading: isRefreshing,
-              onPressed: () => _handleRefreshCurrentTab(
-                workspace: workspaceProvider,
-                staffProvider: staffProvider,
-                activeTab: activeTab,
-              ),
+              onPressed: isRefreshBlocked
+                  ? null
+                  : () => _handleRefreshCurrentTab(
+                        workspace: workspaceProvider,
+                        staffProvider: staffProvider,
+                        activeTab: activeTab,
+                      ),
             ),
           ],
         ],
@@ -1088,7 +1113,14 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
                     height: 20,
                   ),
                   const SizedBox(width: MmSpacing.sm),
-                  Text('Change Password', style: MmTypography.headingH4),
+                  Expanded(
+                    child: Text(
+                      'Change Password',
+                      style: MmTypography.headingH4,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ],
               )
             else
@@ -1336,16 +1368,17 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
         key: const Key('staff_accounts_section'),
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: MmSpacing.sm,
+            runSpacing: MmSpacing.xs,
             children: [
-              Expanded(
-                child: Text(
-                  'Staff Accounts (${staffProvider.totalCount})',
-                  style: MmTypography.headingH4,
-                  overflow: TextOverflow.ellipsis,
-                ),
+              Text(
+                'Staff Accounts (${staffProvider.totalCount})',
+                style: MmTypography.headingH4,
+                overflow: TextOverflow.ellipsis,
               ),
-              const SizedBox(width: MmSpacing.sm),
               const _InfoPillBadge(label: 'Admin Only'),
             ],
           ),
@@ -2045,7 +2078,9 @@ class _StaffMobileCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: MmSpacing.md),
-          Row(
+          Wrap(
+            spacing: MmSpacing.sm,
+            runSpacing: MmSpacing.sm,
             children: [
               MmButton(
                 key: Key('staff_edit_btn_${user.id}'),
@@ -2054,28 +2089,22 @@ class _StaffMobileCard extends StatelessWidget {
                 size: MmButtonSize.small,
                 onPressed: isMutating ? null : onEdit,
               ),
-              const SizedBox(width: MmSpacing.sm),
-              Expanded(
-                child: MmButton(
-                  key: Key('staff_role_btn_${user.id}'),
-                  label: user.isAdmin ? 'Demote' : 'Make Admin',
-                  variant: MmButtonVariant.secondary,
-                  size: MmButtonSize.small,
-                  onPressed: isMutating ? null : onSwitchRole,
-                ),
+              MmButton(
+                key: Key('staff_role_btn_${user.id}'),
+                label: user.isAdmin ? 'Demote' : 'Make Admin',
+                variant: MmButtonVariant.secondary,
+                size: MmButtonSize.small,
+                onPressed: isMutating ? null : onSwitchRole,
               ),
-              const SizedBox(width: MmSpacing.sm),
-              Expanded(
-                child: MmButton(
-                  key: Key('staff_status_btn_${user.id}'),
-                  label: user.isActive ? 'Deactivate' : 'Activate',
-                  variant: user.isActive
-                      ? MmButtonVariant.danger
-                      : MmButtonVariant.primary,
-                  size: MmButtonSize.small,
-                  isLoading: isMutating,
-                  onPressed: isMutating ? null : onToggleStatus,
-                ),
+              MmButton(
+                key: Key('staff_status_btn_${user.id}'),
+                label: user.isActive ? 'Deactivate' : 'Activate',
+                variant: user.isActive
+                    ? MmButtonVariant.danger
+                    : MmButtonVariant.primary,
+                size: MmButtonSize.small,
+                isLoading: isMutating,
+                onPressed: isMutating ? null : onToggleStatus,
               ),
             ],
           ),
@@ -2356,62 +2385,65 @@ Future<bool> _showStaffActionDialog(
               ),
               boxShadow: MmElevation.md,
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 40,
-                      height: 40,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: iconBgColor,
-                        borderRadius: BorderRadius.circular(MmRadius.md),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: iconBgColor,
+                          borderRadius: BorderRadius.circular(MmRadius.md),
+                        ),
+                        child: SvgPicture.asset(
+                          iconAsset,
+                          width: 20,
+                          height: 20,
+                        ),
                       ),
-                      child: SvgPicture.asset(
-                        iconAsset,
-                        width: 20,
-                        height: 20,
+                      const SizedBox(width: MmSpacing.md),
+                      Expanded(
+                        child: Text(title, style: MmTypography.headingH3),
                       ),
-                    ),
-                    const SizedBox(width: MmSpacing.md),
-                    Expanded(
-                      child: Text(title, style: MmTypography.headingH3),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: MmSpacing.lg),
-                Text(
-                  message,
-                  style: MmTypography.bodyMedium.copyWith(
-                    color: MmColors.textSecondary,
+                    ],
                   ),
-                ),
-                const SizedBox(height: MmSpacing.lg),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    MmButton(
-                      key: const Key('staff_dialog_cancel'),
-                      label: 'Cancel',
-                      variant: MmButtonVariant.secondary,
-                      size: MmButtonSize.medium,
-                      onPressed: () => Navigator.of(dialogContext).pop(false),
+                  const SizedBox(height: MmSpacing.lg),
+                  Text(
+                    message,
+                    style: MmTypography.bodyMedium.copyWith(
+                      color: MmColors.textSecondary,
                     ),
-                    const SizedBox(width: MmSpacing.sm),
-                    MmButton(
-                      key: const Key('staff_dialog_confirm'),
-                      label: confirmLabel,
-                      leadingIconAsset: confirmIconAsset,
-                      variant: confirmVariant,
-                      size: MmButtonSize.medium,
-                      onPressed: () => Navigator.of(dialogContext).pop(true),
-                    ),
-                  ],
-                ),
-              ],
+                  ),
+                  const SizedBox(height: MmSpacing.lg),
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: MmSpacing.sm,
+                    runSpacing: MmSpacing.sm,
+                    children: [
+                      MmButton(
+                        key: const Key('staff_dialog_cancel'),
+                        label: 'Cancel',
+                        variant: MmButtonVariant.secondary,
+                        size: MmButtonSize.medium,
+                        onPressed: () => Navigator.of(dialogContext).pop(false),
+                      ),
+                      MmButton(
+                        key: const Key('staff_dialog_confirm'),
+                        label: confirmLabel,
+                        leadingIconAsset: confirmIconAsset,
+                        variant: confirmVariant,
+                        size: MmButtonSize.medium,
+                        onPressed: () => Navigator.of(dialogContext).pop(true),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),

@@ -113,9 +113,7 @@ class _PosMedicineCardState extends State<PosMedicineCard> {
     if (batch != null && batch.isNotEmpty) {
       final cleanBatch = batch.startsWith('#') ? batch.substring(1) : batch;
       if (expiry != null) {
-        final local = expiry.toLocal();
-        final mm = local.month.toString().padLeft(2, '0');
-        return '$cleanBatch · Exp ${local.year}-$mm';
+        return '$cleanBatch · Exp ${MmFormatters.yearMonth(expiry)}';
       }
       return cleanBatch;
     }
@@ -165,43 +163,73 @@ class _PosMedicineCardState extends State<PosMedicineCard> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Expanded(
-                    child: Text(
-                      _displayName,
-                      style: MmTypography.headingH4,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(width: MmSpacing.sm),
-                  if (quantityInCart > 0 && !isBlocked) ...[
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: MmSpacing.sm,
-                        vertical: MmSpacing.xxs,
+              LayoutBuilder(
+                builder: (context, headerBox) {
+                  final textScale =
+                      MediaQuery.textScalerOf(context).scale(14) / 14;
+                  final stackBadge = headerBox.maxWidth <
+                      280 * (textScale > 1.0 ? textScale : 1.0);
+                  final badges = Wrap(
+                    spacing: MmSpacing.xs,
+                    runSpacing: MmSpacing.xs,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (quantityInCart > 0 && !isBlocked)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: MmSpacing.sm,
+                            vertical: MmSpacing.xxs,
+                          ),
+                          decoration: BoxDecoration(
+                            color: MmColors.bgBrand,
+                            borderRadius: BorderRadius.circular(MmRadius.full),
+                          ),
+                          child: Text(
+                            '×$quantityInCart',
+                            style: MmTypography.labelSmall.copyWith(
+                              color: MmColors.textOnBrand,
+                            ),
+                          ),
+                        ),
+                      StatusBadge(
+                        label: _badgeLabel,
+                        tone: _badgeTone,
+                        showDot: true,
                       ),
-                      decoration: BoxDecoration(
-                        color: MmColors.bgBrand,
-                        borderRadius: BorderRadius.circular(MmRadius.full),
-                      ),
-                      child: Text(
-                        '×$quantityInCart',
-                        style: MmTypography.labelSmall.copyWith(
-                          color: MmColors.textOnBrand,
+                    ],
+                  );
+                  if (stackBadge) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _displayName,
+                          style: MmTypography.headingH4,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: MmSpacing.xs),
+                        badges,
+                      ],
+                    );
+                  }
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _displayName,
+                          style: MmTypography.headingH4,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: MmSpacing.xs),
-                  ],
-                  StatusBadge(
-                    label: _badgeLabel,
-                    tone: _badgeTone,
-                    showDot: true,
-                  ),
-                ],
+                      const SizedBox(width: MmSpacing.sm),
+                      badges,
+                    ],
+                  );
+                },
               ),
               const SizedBox(height: MmSpacing.xs),
               Text(
@@ -209,7 +237,7 @@ class _PosMedicineCardState extends State<PosMedicineCard> {
                 style: MmTypography.bodySmall.copyWith(
                   color: MmColors.textSecondary,
                 ),
-                maxLines: 1,
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
               const SizedBox(height: MmSpacing.md),
@@ -219,21 +247,21 @@ class _PosMedicineCardState extends State<PosMedicineCard> {
                 color: MmColors.borderDefault,
               ),
               const SizedBox(height: MmSpacing.md),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: MmSpacing.sm,
+                runSpacing: MmSpacing.xs,
                 children: [
-                  Expanded(
-                    child: Text(
-                      _batchFooterText,
-                      style: MmTypography.codeMono.copyWith(
-                        color: MmColors.textMuted,
-                        fontSize: 12,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                  Text(
+                    _batchFooterText,
+                    style: MmTypography.codeMono.copyWith(
+                      color: MmColors.textMuted,
+                      fontSize: 12,
                     ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  const SizedBox(width: MmSpacing.sm),
                   Text(
                     MmFormatters.currencyLkr(medicine.sellingPrice),
                     style: MmTypography.headingH4.copyWith(

@@ -75,3 +75,21 @@ The earlier expiry is used first. Both CSV rows must be skipped on retry.
 For the joint staging check, compare these balances before receiving another
 batch. Record the new batch number and quantity, then verify that only the new
 batch adds stock and the original receipt still shows the same allocations.
+
+### Credit and split checkout verification
+
+The disposable schema test continues from the cash sale above, before any
+manual receiving. The fixture customer starts with zero debt and a 100.00
+credit limit. Each attempted checkout below uses three TRAIN-B units at 20.00.
+
+| Step | Paid now | New credit | Debt | TRAIN-B left | Customer invoices |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Credit with 5.00 discount | 0.00 | 55.00 | 55.00 | 12 | 1 |
+| Reject 60.00 over limit | 0.00 | 0.00 | 55.00 | 12 | 1 |
+| Split at the exact limit | 15.00 | 45.00 | 100.00 | 9 | 2 |
+| Retry original CSV | 0.00 | 0.00 | 100.00 | 9 | 2 |
+
+Reopen the two saved sales through the sale service. The discounted sale should
+be unpaid and the split sale partially paid. TRAIN-A stays at zero and both CSV
+rows should be skipped on retry. These checks cover stored sale data. Printed
+receipts and the installed app still need device testing.

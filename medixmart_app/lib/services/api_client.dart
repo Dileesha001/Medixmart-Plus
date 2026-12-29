@@ -35,9 +35,19 @@ class ApiClient {
   String get _baseUrl => _baseUrlOverride ?? ApiConfig.baseUrl;
 
   Uri _buildUri(String endpoint, [Map<String, dynamic>? queryParameters]) {
+    final base = _baseUrl.trim();
+    if (base.isEmpty) {
+      throw const ApiException(
+        code: 'SERVER_NOT_CONFIGURED',
+        message:
+            'Pharmacy server address is not configured. Set the server address before signing in.',
+        statusCode: 0,
+      );
+    }
     final normalizedEndpoint =
         endpoint.startsWith('/') ? endpoint : '/$endpoint';
-    final uri = Uri.parse('$_baseUrl$normalizedEndpoint');
+    final uri = Uri.parse('$base$normalizedEndpoint');
+    ApiConfig.assertEndpointPermitted(uri);
     if (queryParameters == null || queryParameters.isEmpty) {
       return uri;
     }

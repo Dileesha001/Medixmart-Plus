@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import '../config/api_config.dart';
 import '../models/admin_models.dart';
+import '../models/api_exception.dart';
 import 'api_client.dart';
 
 /// REST service for Pharmacy Settings (`/api/admin/settings`), read-only
@@ -69,8 +70,37 @@ class AdminSettingsService {
     final resolvedBaseUrl = candidateHost != null
         ? ApiConfig.resolveBaseUrl(candidateHost)
         : ApiConfig.baseUrl;
-    final uri = Uri.parse('$resolvedBaseUrl/health');
     final stopwatch = Stopwatch()..start();
+
+    if (resolvedBaseUrl.trim().isEmpty) {
+      stopwatch.stop();
+      return ServerHealthModel(
+        probeStatus: ServerProbeStatus.unreachable,
+        statusCode: 0,
+        resolvedBaseUrl: '',
+        databaseConnected: false,
+        latencyMs: stopwatch.elapsedMilliseconds,
+        checkedAt: DateTime.now(),
+        message:
+            'Pharmacy server address is not configured. Enter your server address first.',
+      );
+    }
+
+    final uri = Uri.parse('$resolvedBaseUrl/health');
+    try {
+      ApiConfig.assertEndpointPermitted(uri);
+    } on ApiException catch (e) {
+      stopwatch.stop();
+      return ServerHealthModel(
+        probeStatus: ServerProbeStatus.unreachable,
+        statusCode: e.statusCode,
+        resolvedBaseUrl: resolvedBaseUrl,
+        databaseConnected: false,
+        latencyMs: stopwatch.elapsedMilliseconds,
+        checkedAt: DateTime.now(),
+        message: e.message,
+      );
+    }
 
     try {
       const headers = {'Accept': 'application/json'};

@@ -22,7 +22,7 @@ Shared Flutter/Dart client for **Medixmart Plus**, targeting Windows desktop, An
 medixmart_app/
 |-- lib/
 |   |-- main.dart              # MultiProvider wiring, ApiClient session lifecycle, AuthGate entry
-|   |-- config/                # ApiConfig (multi-platform host resolver), AppTheme, AppAssets
+|   |-- config/                # ApiConfig (platform + build-time host resolver), AppReleaseInfo, AppTheme, AppAssets
 |   |-- models/                # Typed models (User, Medicine, Category, Sale, Alert, Admin, Dashboard, Pagination)
 |   |-- providers/             # ChangeNotifier providers (Auth, Dashboard, Medicine, POS, Alert, Staff, Admin, ServerConfig)
 |   |-- services/              # Authenticated REST services backed by ApiClient
@@ -33,20 +33,23 @@ medixmart_app/
 |   |   |-- medicines/         # MedicinesScreen, medicine form dialog, category modal
 |   |   |-- alerts/            # AlertsScreen (filtering, resolution, manual scan)
 |   |   |-- administration/    # StaffSecurityScreen, staff CRUD dialog, pharmacy settings, audit logs, server config card
-|   |   |-- suppliers/         # Placeholder (pending)
-|   |   |-- stock/             # Placeholder — Receive Batches (pending)
-|   |   |-- customers/         # Placeholder (pending)
-|   |   |-- credit/            # Placeholder (pending)
-|   |   |-- reports/           # Placeholder (pending)
-|   |   `-- categories/        # Placeholder (categories currently managed via Medicines modal)
-|   |-- widgets/               # Shared design-system components (MmButton, MmInputField, StatusBadge, KPI cards, etc.)
-|   `-- utils/                 # Formatting helpers (LKR currency, dates)
+|   |   |-- suppliers/         # SuppliersScreen, supplier form dialog
+|   |   |-- stock/             # ReceiveStockScreen (batch receiving & refresh)
+|   |   |-- customers/         # Placeholder (pending — Member 5)
+|   |   |-- credit/            # Placeholder (pending — Member 5)
+|   |   |-- reports/           # Placeholder (pending — Member 6)
+|   |   `-- categories/        # Categories managed via Medicines modal
+|   |-- widgets/               # Shared design-system components (MmButton, MmInputField, MedicineSelector, SupplierSelector, StatusBadge, KPI cards, reconnection banner, etc.)
+|   `-- utils/                 # Formatting, validation, and desktop keyboard shortcut helpers
 |-- assets/
+|   |-- fonts/                 # NotoSansSinhala.ttf for bilingual PDF receipts
 |   |-- icons/                 # Custom SVG navigation and status icons
-|   `-- images/                # Brand emblem assets
+|   `-- images/                # Brand emblem assets (source for Windows/Android/Web app icons)
+|-- tool/
+|   `-- generate_icons.py      # Reproducible generator for Windows .ico, Android adaptive icons, and Web icons
 |-- test/
-|   |-- unit/                  # 10 unit test suites (ApiClient, models, services, providers)
-|   `-- widget/                # 7 widget test suites (Auth, Dashboard, Medicines, POS, Alerts, Admin, shared widgets)
+|   |-- unit/                  # 15 unit test suites (ApiClient, models, services, providers, validators, shortcuts, PDF receipts, release config)
+|   `-- widget/                # 12 widget test suites (Auth, Dashboard, Medicines, Suppliers, Receive Stock, POS, Alerts, Admin, resilience, shortcuts, shared widgets)
 |-- integration_test/          # End-to-end integration tests (pending)
 |-- android/                   # Android platform files
 |-- windows/                   # Windows desktop platform files
@@ -62,16 +65,18 @@ medixmart_app/
 - **Authentication & Session Lifecycle:** Login, logout, token persistence, automatic session restoration, and automatic state reset + redirect on `401` session revocation.
 - **LAN Server Configuration:** Runtime server host configuration and health probing from the Login and Administration screens, persisted across restarts.
 - **Live Dashboard:** 7-day sales bar chart, today's sales and unsettled credit KPIs, active alert preview, inventory watchlist, and periodic auto-refresh lifecycle.
-- **POS Checkout & Sales History:** Live `/api/sales` checkout flow, cart management, FEFO invoice receipt modal, and filterable sales history.
+- **POS Checkout & Sales History:** Live `/api/sales` checkout flow, cart management, FEFO invoice receipt modal, A4/thermal PDF receipts (with Sinhala support), and filterable sales history.
 - **Medicines & Categories:** Debounced search, server-side pagination, category management modal, medicine CRUD/soft-deactivation, and Admin/Pharmacist RBAC controls.
+- **Suppliers & Receive Batches:** Supplier CRUD + reusable `SupplierSelector` and validated `ReceiveStockScreen` (awaiting backend PR #37 routes on `dev`).
 - **Alerts Center:** Expiry (`<= 7 months` / expired) and low-stock alert filtering, resolution, and Admin scan triggers.
-- **Administration & Staff Security:** Password rotation, staff user CRUD, role/status management, pharmacy settings, and sanitized audit logs.
+- **Administration & Staff Security:** Password rotation, staff user CRUD, role/status management, pharmacy settings, sanitized audit logs, and release version visibility.
+- **Desktop Accessibility & Resilience:** Keyboard navigation (`F1` shortcuts overlay), global server reconnection banner, and pending-request duplicate/back guards.
+- **Release Branding & Packaging:** Production icons (`tool/generate_icons.py`), Android identity (`lk.medixmart.plus`) with release signing & `INTERNET`/LAN network config, Windows `MedixmartPlus.exe` metadata, and reproducible build scripts under `deployment/`.
 
 ### Pending
-- **Receive Batches / Suppliers** (`screens/stock/`, `screens/suppliers/`)
-- **Customers & Credit Repayments** (`screens/customers/`, `screens/credit/`)
-- **Reports & Exports** (`screens/reports/`)
-- **End-to-end `integration_test/` suite** and release packaging (Windows installer & Android APK)
+- **Customers & Credit Repayments** (`screens/customers/`, `screens/credit/` — Member 5)
+- **Reports & Exports** (`screens/reports/` — Member 6)
+- **End-to-end `integration_test/` suite** (Member 6)
 
 ---
 
@@ -100,26 +105,30 @@ flutter run -d chrome
 ```
 
 ### Server Connection Defaults (`lib/config/api_config.dart`)
-When no custom server address is saved, `ApiConfig` resolves:
+When no custom server address is saved, `ApiConfig` uses any build-time `--dart-define=MEDIXMART_API_HOST=...` value first, otherwise resolves:
 - **Windows desktop:** `http://127.0.0.1:3000/api`
 - **Android emulator:** `http://10.0.2.2:3000/api`
 - **Web:** `http://localhost:3000/api`
 
-For physical Android devices on the pharmacy Wi-Fi network, enter the host PC's LAN IP (e.g. `192.168.1.100` or `http://192.168.1.100:3000`) in the **Server Connection** settings.
+For physical Android devices on the pharmacy Wi-Fi network, either bake in the static host IP at build time (`-DefaultApiHost 192.168.1.100:3000`) or enter the host PC's LAN IP in **Server Connection** settings.
 
 ---
 
-## 5. Testing & Static Analysis
+## 5. Testing, Static Analysis & Release Packaging
 
 ```bash
 # Static analysis
 flutter analyze
 
-# Run all unit and widget tests (17 test files)
+# Run all unit and widget tests (27 test files)
 flutter test
 ```
 
-Desktop and mobile UAT verification screenshots for all implemented screens are archived in [`docs/testing/uat/`](../docs/testing/uat/).
+For production Windows and Android builds, signing setup, and clean-device checklists, see:
+- [Windows release packaging & installer guide](../deployment/windows/README.md)
+- [Android release signing & APK packaging guide](../deployment/android/README.md)
+
+Desktop and mobile UAT verification screenshots for implemented screens are archived in [`docs/testing/uat/`](../docs/testing/uat/).
 
 ---
 

@@ -21,6 +21,20 @@ abstract final class MmFormatters {
     return '$prefix${buffer.toString()}.$decPart';
   }
 
+  /// Formats an exact integer-cent amount in Sri Lankan Rupees (`Rs. #,##0.00`).
+  static String currencyLkrFromCents(BigInt cents) {
+    final isNegative = cents.isNegative;
+    final digits = cents.abs().toString().padLeft(3, '0');
+    final split = digits.length - 2;
+    final intPart = digits.substring(0, split);
+    final decPart = digits.substring(split);
+    final grouped = intPart.replaceAllMapped(
+      RegExp(r'\B(?=(\d{3})+(?!\d))'),
+      (_) => ',',
+    );
+    return '${isNegative ? '-Rs. ' : 'Rs. '}$grouped.$decPart';
+  }
+
   /// Pads single-digit non-negative counts with a leading zero (e.g. `08`).
   static String twoDigitCount(int count) {
     if (count >= 0 && count < 10) {
@@ -141,6 +155,12 @@ abstract final class MmFormatters {
     final day = twoDigitCount(local.day);
     final month = _monthNames[local.month - 1];
     return '$day $month';
+  }
+
+  /// Formats a [DateTime] in local time as `YYYY-MM` (e.g. `2027-03`).
+  static String yearMonth(DateTime dt) {
+    final local = dt.toLocal();
+    return '${local.year}-${twoDigitCount(local.month)}';
   }
 
   /// Formats a [DateTime] in local time as `Mon YYYY` (e.g. `Oct 2026`).

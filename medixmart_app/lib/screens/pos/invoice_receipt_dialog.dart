@@ -11,6 +11,7 @@ import '../../models/dashboard_models.dart';
 import '../../models/sale_model.dart';
 import '../../utils/formatters.dart';
 import '../../widgets/mm_button.dart';
+import '../../widgets/mm_feedback_states.dart';
 import '../../widgets/status_badge.dart';
 
 /// Displays the Invoice Receipt modal matching Figma `80:683` (`GET /api/sales/:id`).
@@ -84,10 +85,11 @@ class InvoiceReceiptDialog extends StatelessWidget {
       }
     } catch (_) {
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text(
-            'Could not export receipt. Reopen the sale from history and try again.'),
-      ));
+      showMmSnackBar(
+        context,
+        'Could not export receipt. Reopen the sale from history and try again.',
+        isError: true,
+      );
     }
   }
 
@@ -355,32 +357,49 @@ class InvoiceReceiptDialog extends StatelessWidget {
                       ),
                       const SizedBox(height: MmSpacing.sm),
                       // Footer Actions
-                      Row(
-                        children: [
-                          Expanded(
-                            child: MmButton(
-                              key: const Key('receipt_print_button'),
-                              label: 'Print Receipt',
-                              leadingIconAsset: AppAssets.iconPrinter,
-                              variant: MmButtonVariant.secondary,
-                              size: MmButtonSize.medium,
-                              onPressed: () => _export(context, print: true),
-                            ),
-                          ),
-                          const SizedBox(width: MmSpacing.md),
-                          Expanded(
-                            child: MmButton(
-                              key: const Key('receipt_new_sale_button'),
-                              label: isJustCompleted ? 'New Sale' : 'Close',
-                              leadingIconAsset:
-                                  isJustCompleted ? AppAssets.iconPlusMd : null,
-                              variant: MmButtonVariant.primary,
-                              size: MmButtonSize.medium,
-                              onPressed: () =>
-                                  Navigator.of(context).pop(isJustCompleted),
-                            ),
-                          ),
-                        ],
+                      LayoutBuilder(
+                        builder: (context, constraints) {
+                          final textScale =
+                              MediaQuery.textScalerOf(context).scale(14) / 14;
+                          final stackFooter = constraints.maxWidth <
+                              290 * (textScale > 1.0 ? textScale : 1.0);
+                          final printButton = MmButton(
+                            key: const Key('receipt_print_button'),
+                            label: 'Print Receipt',
+                            leadingIconAsset: AppAssets.iconPrinter,
+                            variant: MmButtonVariant.secondary,
+                            size: MmButtonSize.medium,
+                            onPressed: () => _export(context, print: true),
+                          );
+                          final primaryButton = MmButton(
+                            key: const Key('receipt_new_sale_button'),
+                            label: isJustCompleted ? 'New Sale' : 'Close',
+                            leadingIconAsset:
+                                isJustCompleted ? AppAssets.iconPlusMd : null,
+                            variant: MmButtonVariant.primary,
+                            size: MmButtonSize.medium,
+                            onPressed: () =>
+                                Navigator.of(context).pop(isJustCompleted),
+                          );
+                          if (stackFooter) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                printButton,
+                                const SizedBox(height: MmSpacing.sm),
+                                primaryButton,
+                              ],
+                            );
+                          }
+                          return Row(
+                            children: [
+                              Expanded(child: printButton),
+                              const SizedBox(width: MmSpacing.md),
+                              Expanded(child: primaryButton),
+                            ],
+                          );
+                        },
                       ),
                     ],
                   ),
@@ -446,36 +465,54 @@ class _ReceiptLineRow extends StatelessWidget {
           ),
         ),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Expanded(
-            child: Column(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+          final stackPrice =
+              constraints.maxWidth < 260 * (textScale > 1.0 ? textScale : 1.0);
+          final info = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                item.displayMedicineName,
+                style: MmTypography.labelLarge,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: MmSpacing.xxs),
+              Text(
+                _batchDetail,
+                style: MmTypography.bodySmall.copyWith(
+                  color: MmColors.textSecondary,
+                ),
+              ),
+            ],
+          );
+          final price = Text(
+            MmFormatters.currencyLkr(item.subtotal),
+            style: MmTypography.codeMono.copyWith(color: MmColors.textPrimary),
+          );
+          if (stackPrice) {
+            return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  item.displayMedicineName,
-                  style: MmTypography.labelLarge,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: MmSpacing.xxs),
-                Text(
-                  _batchDetail,
-                  style: MmTypography.bodySmall.copyWith(
-                    color: MmColors.textSecondary,
-                  ),
-                ),
+                info,
+                const SizedBox(height: MmSpacing.xs),
+                price,
               ],
-            ),
-          ),
-          const SizedBox(width: MmSpacing.md),
-          Text(
-            MmFormatters.currencyLkr(item.subtotal),
-            style: MmTypography.codeMono.copyWith(color: MmColors.textPrimary),
-          ),
-        ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(child: info),
+              const SizedBox(width: MmSpacing.md),
+              price,
+            ],
+          );
+        },
       ),
     );
   }
@@ -496,11 +533,13 @@ class _ReceiptTotalRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: MmSpacing.md,
+      runSpacing: MmSpacing.xxs,
       children: [
-        Flexible(child: Text(label, style: labelStyle)),
-        const SizedBox(width: MmSpacing.md),
+        Text(label, style: labelStyle),
         Text(value, style: valueStyle),
       ],
     );
