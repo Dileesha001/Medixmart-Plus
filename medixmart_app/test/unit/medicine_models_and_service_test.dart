@@ -86,6 +86,125 @@ void main() {
       expect(fromNums.availableStock, 40);
     });
 
+    test(
+        'MedicineModel.evaluateStock classifies all 7 stock/FEFO states and computes unitMargin/marginPercent safely',
+        () {
+      final now = DateTime(2026, 12, 31);
+
+      const inactive = MedicineModel(
+        id: 1,
+        categoryId: 1,
+        name: 'Ranitidine 150mg',
+        sellingPrice: 180,
+        costPrice: 120,
+        reorderLevel: 10,
+        isActive: false,
+        availableStock: 0,
+      );
+      expect(inactive.evaluateStock(now: now).state, MedicineStockState.inactive);
+      expect(inactive.evaluateStock(now: now).badgeLabel, 'Inactive');
+      expect(inactive.unitMargin, 60.0);
+      expect(inactive.marginPercent, closeTo(33.33, 0.05));
+
+      final expiredFlag = MedicineModel(
+        id: 2,
+        categoryId: 1,
+        name: 'Cetirizine 10mg',
+        sellingPrice: 95,
+        costPrice: 60,
+        reorderLevel: 10,
+        availableStock: 0,
+        earliestBatchNumber: 'B-2026-014',
+        earliestExpiryDate: DateTime(2026, 9, 12),
+        isExpiredHold: true,
+      );
+      final expiredSummary = expiredFlag.evaluateStock(now: now);
+      expect(expiredSummary.state, MedicineStockState.expiredHold);
+      expect(expiredSummary.badgeLabel, 'Expired');
+      expect(expiredSummary.detailBadgeLabel, 'Expired Hold');
+      expect(expiredSummary.isUrgentRow, isTrue);
+      expect(expiredSummary.hasOperationalAlert, isTrue);
+
+      const unknownStock = MedicineModel(
+        id: 3,
+        categoryId: 1,
+        name: 'Legacy Med',
+        sellingPrice: 0,
+        costPrice: 0,
+        reorderLevel: 10,
+        availableStock: null,
+      );
+      final unknownSummary = unknownStock.evaluateStock(now: now);
+      expect(unknownSummary.state, MedicineStockState.stockUnknown);
+      expect(unknownSummary.badgeLabel, 'Active');
+      expect(unknownSummary.hasOperationalAlert, isFalse);
+      expect(unknownStock.marginPercent, isNull);
+
+      const outOfStock = MedicineModel(
+        id: 4,
+        categoryId: 1,
+        name: 'Zinc Syrup',
+        sellingPrice: 200,
+        costPrice: 150,
+        reorderLevel: 10,
+        availableStock: 0,
+      );
+      expect(outOfStock.evaluateStock(now: now).state, MedicineStockState.outOfStock);
+      expect(outOfStock.evaluateStock(now: now).badgeLabel, 'Out of Stock');
+
+      final lowStock = MedicineModel(
+        id: 5,
+        categoryId: 2,
+        name: 'Amoxicillin 250mg Cap',
+        sellingPrice: 450,
+        costPrice: 320,
+        reorderLevel: 15,
+        availableStock: 4,
+        earliestBatchNumber: 'B-2026-088',
+        earliestExpiryDate: DateTime(2027, 3, 18),
+      );
+      final lowSummary = lowStock.evaluateStock(now: now);
+      expect(lowSummary.state, MedicineStockState.lowStock);
+      expect(lowSummary.badgeLabel, 'Low Stock');
+      expect(lowSummary.isUrgentRow, isTrue);
+      expect(lowSummary.isExpiringWithinReturnWindow, isTrue);
+      expect(lowSummary.daysUntilExpiry, 77);
+      expect(lowStock.unitMargin, 130.0);
+      expect(lowStock.marginPercent, closeTo(28.89, 0.05));
+
+      final expiringSoon = MedicineModel(
+        id: 6,
+        categoryId: 2,
+        name: 'Losartan 50mg',
+        sellingPrice: 310,
+        costPrice: 225,
+        reorderLevel: 20,
+        availableStock: 30,
+        earliestBatchNumber: 'B-2026-061',
+        earliestExpiryDate: DateTime(2027, 4, 15),
+      );
+      final expSummary = expiringSoon.evaluateStock(now: now);
+      expect(expSummary.state, MedicineStockState.expiringSoon);
+      expect(expSummary.badgeLabel, 'Expiring 7M');
+      expect(expSummary.isUrgentRow, isFalse);
+
+      final healthy = MedicineModel(
+        id: 7,
+        categoryId: 1,
+        name: 'Paracetamol BP 500mg',
+        sellingPrice: 120,
+        costPrice: 85,
+        reorderLevel: 20,
+        availableStock: 140,
+        earliestBatchNumber: 'B-2026-102',
+        earliestExpiryDate: DateTime(2027, 11, 20),
+      );
+      final healthySummary = healthy.evaluateStock(now: now);
+      expect(healthySummary.state, MedicineStockState.inStock);
+      expect(healthySummary.badgeLabel, 'In Stock');
+      expect(healthySummary.hasOperationalAlert, isFalse);
+    });
+
     test('MedicineInput.toJson trims strings and converts empty optionals to null',
         () {
       const input = MedicineInput(

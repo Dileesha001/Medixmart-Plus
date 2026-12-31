@@ -360,6 +360,9 @@ void main() {
                 medicineProvider ??
                 MedicineProvider(service: _StubMedicineService()),
           ),
+          ChangeNotifierProvider<SupplierProvider>(
+            create: (_) => SupplierProvider(service: _StubSupplierService()),
+          ),
           if (posProvider != null)
             ChangeNotifierProvider<PosProvider>.value(value: posProvider),
         ],
@@ -1235,7 +1238,7 @@ void main() {
       expect(dashboardProvider.selectedNavId, 'alerts');
       expect(alertProvider.typeFilter, AlertType.expiryWarning);
 
-      // 5. Watchlist row tap -> Medicines screen
+      // 5. Watchlist row tap -> Medicines screen + opens Medicine Detail dialog
       await tester.tap(find.text('Dashboard'));
       await tester.pumpAndSettle();
       await tester.ensureVisible(
@@ -1245,6 +1248,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(dashboardProvider.selectedNavId, 'medicines');
       expect(find.text('Shell Catalog Panadol'), findsOneWidget);
+      expect(find.byKey(const Key('medicine_detail_dialog')), findsOneWidget);
+      expect(find.text('Watchlist Panadol 500mg'), findsWidgets);
+
+      // Receive Batch from Medicine Detail switches to Receive Batches with medicine pre-selected
+      await tester.tap(find.byKey(const Key('medicine_detail_receive_batch')));
+      await tester.pumpAndSettle();
+      expect(dashboardProvider.selectedNavId, 'receive_batches');
+      expect(find.text('Watchlist Panadol 500mg'), findsWidgets);
 
       await tester.pumpWidget(const SizedBox.shrink());
       dashboardProvider.dispose();

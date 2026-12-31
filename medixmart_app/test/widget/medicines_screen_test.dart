@@ -625,7 +625,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Deactivate Medicine'), findsOneWidget);
 
-    await tester.tap(find.text('Deactivate'));
+    await tester.tap(find.text('Deactivate').last);
     await tester.pumpAndSettle();
     expect(find.text('Panadol ActiFast'), findsNothing);
 
@@ -1066,5 +1066,439 @@ void main() {
     await tester.tap(find.byKey(const Key('medicine_form_submit')));
     await tester.pumpAndSettle();
     expect(service.lastUpdateInput?.categoryId, 1);
+  });
+
+  testWidgets(
+      'MedicinesScreen renders AVAILABLE STOCK & FEFO column across In Stock, Low Stock, Expiring 7M, Expired Hold, Inactive, and null-stock fallback on desktop',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final farFuture = DateTime.now().add(const Duration(days: 400));
+    final soonFuture = DateTime.now().add(const Duration(days: 90));
+    final pastExpiry = DateTime.now().subtract(const Duration(days: 30));
+
+    final service = _InMemoryMedicineService(
+      medicines: [
+        MedicineModel(
+          id: 201,
+          categoryId: 1,
+          categoryName: 'Analgesics',
+          name: 'Paracetamol BP 500mg',
+          genericName: 'Paracetamol',
+          brand: 'SPC Lanka',
+          dosageForm: 'Tablet',
+          strength: '500mg',
+          sellingPrice: 120.0,
+          costPrice: 85.0,
+          reorderLevel: 20,
+          availableStock: 140,
+          earliestBatchNumber: 'B-2026-102',
+          earliestExpiryDate: farFuture,
+        ),
+        MedicineModel(
+          id: 202,
+          categoryId: 2,
+          categoryName: 'Antibiotics',
+          name: 'Amoxicillin 250mg Cap',
+          genericName: 'Amoxicillin Trihydrate',
+          brand: 'GSK',
+          dosageForm: 'Capsule',
+          strength: '250mg',
+          sellingPrice: 450.0,
+          costPrice: 320.0,
+          reorderLevel: 15,
+          availableStock: 4,
+          earliestBatchNumber: 'B-2026-088',
+          earliestExpiryDate: soonFuture,
+        ),
+        MedicineModel(
+          id: 203,
+          categoryId: 1,
+          categoryName: 'Analgesics',
+          name: 'Losartan 50mg',
+          dosageForm: 'Tablet',
+          strength: '50mg',
+          sellingPrice: 310.0,
+          costPrice: 225.0,
+          reorderLevel: 20,
+          availableStock: 30,
+          earliestBatchNumber: 'B-2026-061',
+          earliestExpiryDate: soonFuture,
+        ),
+        MedicineModel(
+          id: 204,
+          categoryId: 1,
+          categoryName: 'Analgesics',
+          name: 'Cetirizine 10mg Tab',
+          dosageForm: 'Tablet',
+          strength: '10mg',
+          sellingPrice: 95.0,
+          costPrice: 60.0,
+          reorderLevel: 10,
+          availableStock: 0,
+          earliestBatchNumber: 'B-2026-014',
+          earliestExpiryDate: pastExpiry,
+          isExpiredHold: true,
+        ),
+        const MedicineModel(
+          id: 205,
+          categoryId: 1,
+          categoryName: 'Analgesics',
+          name: 'Fallback Med',
+          dosageForm: 'Tablet',
+          sellingPrice: 50.0,
+          costPrice: 30.0,
+          reorderLevel: 12,
+          availableStock: null,
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      _wrapMedicinesScreen(service: service, user: adminUser),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('AVAILABLE STOCK'), findsOneWidget);
+    expect(find.text('140 Units'), findsOneWidget);
+    expect(find.text('04 Units'), findsOneWidget);
+    expect(find.text('30 Units'), findsOneWidget);
+    expect(find.text('00 Units'), findsOneWidget);
+    expect(find.text('Expired Hold · B-2026-014'), findsOneWidget);
+    expect(find.text('Auto FEFO'), findsOneWidget);
+
+    expect(find.text('In Stock'), findsOneWidget);
+    expect(find.text('Low Stock'), findsOneWidget);
+    expect(find.text('Expiring 7M'), findsOneWidget);
+    expect(find.text('Expired'), findsOneWidget);
+    expect(find.text('Active'), findsWidgets);
+  });
+
+  testWidgets(
+      'Tapping a desktop medicine row opens Medicine Detail dialog with Admin actions and Receive Batch callback',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final soonFuture = DateTime.now().add(const Duration(days: 77));
+    MedicineModel? receivedBatchMedicine;
+
+    final service = _InMemoryMedicineService(
+      medicines: [
+        MedicineModel(
+          id: 301,
+          categoryId: 2,
+          categoryName: 'Antibiotics',
+          name: 'Amoxicillin 250mg Cap',
+          genericName: 'Amoxicillin Trihydrate',
+          brand: 'GSK Lanka',
+          dosageForm: 'Capsule',
+          strength: '250mg',
+          sellingPrice: 450.0,
+          costPrice: 320.0,
+          reorderLevel: 15,
+          availableStock: 4,
+          earliestBatchNumber: 'B-2026-088',
+          earliestExpiryDate: soonFuture,
+          updatedAt: DateTime(2026, 12, 30, 14, 20),
+        ),
+      ],
+    );
+
+    final authProvider = AuthProvider(
+      initialStatus: AuthStatus.authenticated,
+      initialUser: adminUser,
+      initialToken: 'jwt',
+    );
+    final medProvider = MedicineProvider(
+      service: service,
+      searchDebounce: const Duration(milliseconds: 10),
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(value: authProvider),
+          ChangeNotifierProvider<MedicineProvider>.value(value: medProvider),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: MedicinesScreen(
+              onReceiveBatch: (med) => receivedBatchMedicine = med,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('medicine_row_301')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('medicine_detail_dialog')), findsOneWidget);
+    expect(find.byKey(const Key('medicine_detail_alert_banner')), findsOneWidget);
+    expect(find.text('EARLIEST BATCH'), findsOneWidget);
+    expect(find.text('EXPIRY DATE'), findsOneWidget);
+    expect(find.text('B-2026-088'), findsOneWidget);
+    expect(find.text('Rs. 130.00 (28.9%)'), findsOneWidget);
+    expect(find.byKey(const Key('medicine_detail_edit')), findsOneWidget);
+    expect(find.byKey(const Key('medicine_detail_deactivate')), findsOneWidget);
+    expect(find.byKey(const Key('medicine_detail_receive_batch')), findsOneWidget);
+    expect(find.byKey(const Key('medicine_detail_readonly_pill')), findsNothing);
+
+    // Clicking Receive Batch closes dialog and fires callback with the medicine
+    await tester.tap(find.byKey(const Key('medicine_detail_receive_batch')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('medicine_detail_dialog')), findsNothing);
+    expect(receivedBatchMedicine?.id, 301);
+
+    // Reopen and click Edit Medicine -> launches MedicineFormDialog
+    await tester.tap(find.byKey(const Key('medicine_row_301')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('medicine_detail_edit')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('medicine_form_name')), findsOneWidget);
+  });
+
+  testWidgets(
+      'Pharmacist tapping Expired Hold row sees Read-Only Medicine Detail dialog without Admin edit/deactivate controls',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final service = _InMemoryMedicineService(
+      medicines: [
+        MedicineModel(
+          id: 401,
+          categoryId: 1,
+          categoryName: 'Analgesics',
+          name: 'Cetirizine 10mg Tab',
+          genericName: 'Cetirizine HCl',
+          brand: 'Hemas Pharmaceuticals',
+          dosageForm: 'Tablet',
+          strength: '10mg',
+          sellingPrice: 95.0,
+          costPrice: 60.0,
+          reorderLevel: 10,
+          availableStock: 0,
+          earliestBatchNumber: 'B-2026-014',
+          earliestExpiryDate: DateTime(2026, 9, 12),
+          isExpiredHold: true,
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      _wrapMedicinesScreen(service: service, user: pharmacistUser),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('medicine_row_401')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('medicine_detail_dialog')), findsOneWidget);
+    expect(find.byKey(const Key('medicine_detail_readonly_pill')), findsOneWidget);
+    expect(find.text('Expired Hold'), findsOneWidget);
+    expect(find.textContaining('Dispensing blocked'), findsOneWidget);
+    expect(find.text('AVAILABLE SELLABLE STOCK'), findsOneWidget);
+    expect(find.text('EXPIRED BATCH HELD'), findsOneWidget);
+    expect(find.byKey(const Key('medicine_detail_edit')), findsNothing);
+    expect(find.byKey(const Key('medicine_detail_deactivate')), findsNothing);
+    expect(find.byKey(const Key('medicine_detail_close_button')), findsOneWidget);
+  });
+
+  testWidgets(
+      'Mobile MedicinesScreen renders Stock & FEFO card strip and opens Mobile Detail Bottom Sheet with zero overflow',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final service = _InMemoryMedicineService(
+      medicines: [
+        MedicineModel(
+          id: 501,
+          categoryId: 2,
+          categoryName: 'Antibiotics',
+          name: 'Amoxicillin 250mg Cap',
+          genericName: 'Amoxicillin Trihydrate',
+          brand: 'GSK',
+          dosageForm: 'Capsule',
+          strength: '250mg',
+          sellingPrice: 450.0,
+          costPrice: 320.0,
+          reorderLevel: 15,
+          availableStock: 4,
+          earliestBatchNumber: 'B-2026-088',
+          earliestExpiryDate: DateTime.now().add(const Duration(days: 60)),
+        ),
+        const MedicineModel(
+          id: 502,
+          categoryId: 1,
+          categoryName: 'Analgesics',
+          name: 'Null Stock Med',
+          dosageForm: 'Tablet',
+          sellingPrice: 75.0,
+          costPrice: 50.0,
+          reorderLevel: 10,
+          availableStock: null,
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      _wrapMedicinesScreen(service: service, user: adminUser),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('medicine_card_stock_strip_501')), findsOneWidget);
+    expect(find.text('04 Units (Min 15)'), findsOneWidget);
+    expect(find.text('— (Min 10)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byKey(const Key('medicine_details_501')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('medicine_detail_sheet')), findsOneWidget);
+    expect(find.byKey(const Key('medicine_detail_edit')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Close bottom sheet and verify null-stock sheet shows em-dash without fake 0
+    await tester.tap(find.byKey(const Key('medicine_detail_close')));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.byKey(const Key('medicine_details_502')));
+    await tester.tap(find.byKey(const Key('medicine_details_502')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('medicine_detail_sheet')), findsOneWidget);
+    expect(find.text('—'), findsOneWidget);
+    expect(find.text('Auto FEFO'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Inactive medicine with null stock displays em-dash (never fake 00 Units) and Reactivate in Desktop Detail dialog',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final service = _InMemoryMedicineService(
+      medicines: const [
+        MedicineModel(
+          id: 601,
+          categoryId: 1,
+          categoryName: 'Analgesics',
+          name: 'Ranitidine 150mg Tab',
+          dosageForm: 'Tablet',
+          strength: '150mg',
+          sellingPrice: 180.0,
+          costPrice: 120.0,
+          reorderLevel: 10,
+          isActive: false,
+          availableStock: null,
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      _wrapMedicinesScreen(service: service, user: adminUser),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('medicines_status_inactive')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('medicine_row_601')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('medicine_detail_dialog')), findsOneWidget);
+    expect(find.text('—'), findsWidgets);
+    expect(find.text('00 Units'), findsNothing);
+    expect(find.text('Inactive · Hidden from POS search'), findsOneWidget);
+    expect(find.byKey(const Key('medicine_detail_reactivate')), findsOneWidget);
+    expect(find.byKey(const Key('medicine_detail_receive_batch')), findsNothing);
+  });
+
+  testWidgets(
+      'MedicineProvider enriches categoryName after createMedicine and ACTIONS cell absorbs stray taps without opening Detail',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final service = _InMemoryMedicineService();
+    final provider = MedicineProvider(
+      service: service,
+      searchDebounce: const Duration(milliseconds: 10),
+    );
+    await provider.ensureLoaded();
+
+    // Simulate POST /api/medicines returning a row with category_name omitted
+    final created = await provider.createMedicine(
+      const MedicineInput(
+        categoryId: 1,
+        name: 'Paracetamol 500mg',
+        dosageForm: 'Tablet',
+        strength: '500mg',
+        sellingPrice: 15.0,
+        costPrice: 9.5,
+        reorderLevel: 20,
+      ),
+    );
+    expect(provider.findById(created.id)?.categoryName, 'Analgesics');
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(
+            value: AuthProvider(
+              initialStatus: AuthStatus.authenticated,
+              initialUser: adminUser,
+              initialToken: 'test-token',
+            ),
+          ),
+          ChangeNotifierProvider<MedicineProvider>.value(value: provider),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: const Scaffold(body: MedicinesScreen()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Stray taps on both top and bottom edges of the ACTIONS cell (full row height)
+    // must not open Detail dialog
+    final rowRect =
+        tester.getRect(find.byKey(Key('medicine_row_${created.id}')));
+    final actionsRect =
+        tester.getRect(find.byKey(Key('medicine_actions_cell_${created.id}')));
+    await tester.tapAt(Offset(actionsRect.left + 2, rowRect.top + 2));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('medicine_detail_dialog')), findsNothing);
+
+    await tester.tapAt(Offset(actionsRect.right - 8, rowRect.bottom - 2));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('medicine_detail_dialog')), findsNothing);
+
+    // Direct tap on Deactivate button triggers Deactivate confirmation directly
+    await tester.tap(find.byKey(Key('medicine_deactivate_${created.id}')));
+    await tester.pumpAndSettle();
+    expect(find.text('Deactivate Medicine'), findsOneWidget);
+    expect(find.byKey(const Key('medicine_detail_dialog')), findsNothing);
   });
 }

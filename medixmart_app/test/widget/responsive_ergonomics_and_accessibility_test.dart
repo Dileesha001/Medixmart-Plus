@@ -24,6 +24,7 @@ import 'package:medixmart_app/screens/administration/staff_security_screen.dart'
 import 'package:medixmart_app/screens/alerts/alerts_screen.dart';
 import 'package:medixmart_app/screens/auth/login_screen.dart';
 import 'package:medixmart_app/screens/dashboard/admin_dashboard_screen.dart';
+import 'package:medixmart_app/screens/medicines/medicine_detail_dialog.dart';
 import 'package:medixmart_app/screens/medicines/medicines_screen.dart';
 import 'package:medixmart_app/screens/pos/invoice_receipt_dialog.dart';
 import 'package:medixmart_app/screens/pos/pos_screen.dart';
@@ -1262,6 +1263,89 @@ void main() {
       expect(secondSnack.backgroundColor, MmColors.bgDanger);
       expect(find.text('Network failure.'), findsOneWidget);
       expect(find.text('Saved successfully.'), findsNothing);
+    });
+  });
+
+  group('MedicineDetailModal responsive & large-text zero-overflow matrix', () {
+    testWidgets(
+        'renders desktop dialog and mobile bottom sheet with zero overflow across all 8 viewports up to 2.0x text scale',
+        (WidgetTester tester) async {
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.devicePixelRatio = 1.0;
+
+      final sampleMedicine = MedicineModel(
+        id: 42,
+        categoryId: 1,
+        categoryName: 'Antibiotics',
+        name: 'Amoxicillin Trihydrate 500mg Capsule',
+        genericName: 'Amoxicillin Trihydrate',
+        brand: 'GSK Lanka',
+        dosageForm: 'Capsule',
+        strength: '500mg',
+        sellingPrice: 450.0,
+        costPrice: 320.0,
+        reorderLevel: 15,
+        availableStock: 4,
+        earliestBatchNumber: 'B-2026-088',
+        earliestExpiryDate: DateTime(2027, 3, 18),
+        updatedAt: DateTime(2026, 12, 30, 14, 20),
+      );
+
+      for (final c in _kViewportMatrix) {
+        tester.view.physicalSize = c.size;
+        late BuildContext ctx;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.lightTheme,
+            builder: (context, child) {
+              final media = MediaQuery.of(context);
+              return MediaQuery(
+                data: media.copyWith(
+                  textScaler: TextScaler.linear(c.textScale),
+                ),
+                child: child!,
+              );
+            },
+            home: Scaffold(
+              body: Builder(
+                builder: (context) {
+                  ctx = context;
+                  return const SizedBox.shrink();
+                },
+              ),
+            ),
+          ),
+        );
+
+        unawaited(
+          showMedicineDetailModal(
+            ctx,
+            medicine: sampleMedicine,
+            isAdmin: true,
+            canReceiveBatch: true,
+            now: DateTime(2026, 12, 31),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final expectedKey = c.size.width < 600
+            ? const Key('medicine_detail_sheet')
+            : const Key('medicine_detail_dialog');
+        expect(
+          find.byKey(expectedKey),
+          findsOneWidget,
+          reason: 'Detail modal failed to render on ${c.label}',
+        );
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'Overflow or exception on ${c.label}',
+        );
+
+        await tester.tap(find.byKey(const Key('medicine_detail_close')));
+        await tester.pumpAndSettle();
+      }
     });
   });
 }
