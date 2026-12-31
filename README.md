@@ -59,8 +59,11 @@ node src/sql/seed_admin.js
 # Run development server (binds to 0.0.0.0:3000)
 npm run dev
 
-# Run all 15 backend integration test suites
+# Run backend unit tests without PostgreSQL
 npm test
+
+# For the guarded PostgreSQL suite, follow medixmart-backend/README.md section 3.5 first.
+# npm run test:integration
 ```
 
 See [medixmart-backend/README.md](medixmart-backend/README.md) for detailed environment variables and health-check instructions.

@@ -12,10 +12,75 @@
  */
 const assert = require('assert');
 const http = require('http');
+const crypto = require('crypto');
+const bcrypt = require('bcrypt');
 const app = require('../../src/app');
 const db = require('../../src/config/db');
 const applySchema = require('../../src/sql/init_db');
-const seedAdmin = require('../../src/sql/seed_admin');
+const assertIntegrationDatabase = require('./helpers/databaseSafety');
+
+// Batch deletion fires the low-stock trigger, so remove fixture alerts last.
+const cleanupFixtures = async (fixtures) => {
+  const { users, categories, suppliers, medicines, batches, customers, sales, saleItems } = fixtures;
+  if (!Object.values(fixtures).some((ids) => ids.length)) return;
+  const client = await db.getClient();
+  let discardClient;
+  try {
+    await client.query('BEGIN');
+    // Lock fixture parents before checking dependent rows.
+    for (const [table, ids] of [['users', users], ['categories', categories], ['suppliers', suppliers],
+      ['medicines', medicines], ['batches', batches], ['customers', customers], ['sales', sales]]) {
+      await client.query(`SELECT id FROM ${table} WHERE id = ANY($1::int[]) FOR UPDATE`, [ids]);
+    }
+    // Never cascade into an unexpected sale item or null out an unrelated payment.
+    const items = await client.query(
+      `SELECT id, sale_id, medicine_id, batch_id FROM sale_items
+       WHERE sale_id = ANY($1::int[]) OR medicine_id = ANY($2::int[]) OR batch_id = ANY($3::int[])`,
+      [sales, medicines, batches]
+    );
+    if (items.rows.some((row) => !saleItems.includes(row.id) || !sales.includes(row.sale_id) ||
+      !medicines.includes(row.medicine_id) || !batches.includes(row.batch_id))) {
+      throw new Error('Unexpected sale items reference low-stock fixtures; cleanup blocked.');
+    }
+    const payments = await client.query(
+      `SELECT id FROM credit_payments WHERE sale_id = ANY($1::int[])
+       OR customer_id = ANY($2::int[]) OR recorded_by = ANY($3::int[])`,
+      [sales, customers, users]
+    );
+    const otherSales = await client.query(
+      `SELECT id FROM sales WHERE (user_id = ANY($1::int[]) OR customer_id = ANY($2::int[]))
+       AND NOT (id = ANY($3::int[]))`, [users, customers, sales]
+    );
+    const userReferences = await client.query(
+      `SELECT id FROM admin_audit_logs WHERE actor_user_id = ANY($1::int[])
+       UNION ALL SELECT id FROM pharmacy_settings WHERE updated_by = ANY($1::int[])`, [users]
+    );
+    const messages = await client.query(
+      'SELECT id FROM customer_message_logs WHERE customer_id = ANY($1::int[])', [customers]
+    );
+    if (payments.rows.length || otherSales.rows.length || userReferences.rows.length || messages.rows.length) {
+      throw new Error('Unexpected records reference low-stock fixtures; cleanup blocked.');
+    }
+    await client.query('DELETE FROM sale_items WHERE id = ANY($1::int[])', [saleItems]);
+    await client.query('DELETE FROM sales WHERE id = ANY($1::int[])', [sales]);
+    await client.query('DELETE FROM batches WHERE id = ANY($1::int[])', [batches]);
+    const alerts = await client.query(
+      `SELECT id FROM alerts WHERE reference_table = 'medicines' AND reference_id = ANY($1::int[])`, [medicines]
+    );
+    await client.query('DELETE FROM alerts WHERE id = ANY($1::int[])', [alerts.rows.map((row) => row.id)]);
+    await client.query('DELETE FROM medicines WHERE id = ANY($1::int[])', [medicines]);
+    await client.query('DELETE FROM customers WHERE id = ANY($1::int[])', [customers]);
+    await client.query('DELETE FROM suppliers WHERE id = ANY($1::int[])', [suppliers]);
+    await client.query('DELETE FROM categories WHERE id = ANY($1::int[])', [categories]);
+    await client.query('DELETE FROM users WHERE id = ANY($1::int[])', [users]);
+    await client.query('COMMIT');
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch (rollbackError) { discardClient = rollbackError; }
+    throw error;
+  } finally {
+    client.release(discardClient);
+  }
+};
 
 const request = (server, method, path, body = null, token = null) => {
   return new Promise((resolve, reject) => {
@@ -62,23 +127,46 @@ const runTests = async () => {
 
   const server = http.createServer(app);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const runId = `${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+  const fixtures = { users: [], categories: [], suppliers: [], medicines: [], batches: [], customers: [], sales: [], saleItems: [] };
+  const insertFixture = async (sql, params, ids) => {
+    const result = await db.query(sql, params);
+    const id = result.rows[0].id;
+    ids.push(id);
+    return id;
+  };
+  const captureSale = (response) => {
+    if (response.status !== 201) return;
+    fixtures.sales.push(response.body.data.sale.id);
+    fixtures.saleItems.push(...response.body.data.items.map((item) => item.id));
+  };
 
   try {
     // 1. Initialize schema & acquire auth tokens
     console.log('[1/7] Applying schemas and acquiring Admin & Pharmacist tokens...');
+    await assertIntegrationDatabase(db);
     await applySchema();
-    await seedAdmin({ seedPharmacist: true });
+    const password = 'LowStockFixture@1';
+    const passwordHash = await bcrypt.hash(password, 10);
+    const adminUsername = `ls_admin_${runId}`;
+    const pharmUsername = `ls_pharm_${runId}`;
+    for (const [username, role] of [[adminUsername, 'admin'], [pharmUsername, 'pharmacist']]) {
+      await insertFixture(
+        `INSERT INTO users (username, password_hash, role, is_active) VALUES ($1, $2, $3, TRUE) RETURNING id`,
+        [username, passwordHash, role], fixtures.users
+      );
+    }
 
     const adminLogin = await request(server, 'POST', '/api/auth/login', {
-      username: process.env.ADMIN_DEFAULT_USERNAME || 'admin',
-      password: process.env.ADMIN_DEFAULT_PASSWORD || 'Admin@Medix123'
+      username: adminUsername,
+      password
     });
     assert.strictEqual(adminLogin.status, 200);
     const adminToken = adminLogin.body.data.token;
 
     const pharmLogin = await request(server, 'POST', '/api/auth/login', {
-      username: 'pharmacist1',
-      password: process.env.PHARMACIST_DEFAULT_PASSWORD || 'Pharm@Medix123'
+      username: pharmUsername,
+      password
     });
     assert.strictEqual(pharmLogin.status, 200);
     const pharmToken = pharmLogin.body.data.token;
@@ -86,32 +174,29 @@ const runTests = async () => {
 
     // 2. Setup fixtures
     console.log('[2/7] Creating test category, supplier, and medicine (reorder_level = 10)...');
-    const ts = Date.now();
-    const catRes = await db.query(
+    const ts = runId;
+    const categoryId = await insertFixture(
       `INSERT INTO categories (name) VALUES ($1) RETURNING id`,
-      [`LowStockCat ${ts}`]
+      [`LowStockCat ${ts}`], fixtures.categories
     );
-    const categoryId = catRes.rows[0].id;
 
-    const supRes = await db.query(
+    const supplierId = await insertFixture(
       `INSERT INTO suppliers (name, phone) VALUES ($1, $2) RETURNING id`,
-      [`LowStockSup ${ts}`, '0770001122']
+      [`LowStockSup ${ts}`, '0770001122'], fixtures.suppliers
     );
-    const supplierId = supRes.rows[0].id;
 
-    const medRes = await db.query(
+    const medId = await insertFixture(
       `INSERT INTO medicines (category_id, name, strength, selling_price, cost_price, reorder_level)
        VALUES ($1, $2, '500mg', 25.00, 15.00, 10)
        RETURNING id`,
-      [categoryId, `Amoxil LowStock ${ts}`]
+      [categoryId, `Amoxil LowStock ${ts}`], fixtures.medicines
     );
-    const medId = medRes.rows[0].id;
 
     // Insert initial batch with 20 units (> reorder_level 10)
-    await db.query(
+    await insertFixture(
       `INSERT INTO batches (medicine_id, supplier_id, batch_number, initial_quantity, current_quantity, purchase_price, selling_price, expiry_date)
-       VALUES ($1, $2, $3, 20, 20, 15.00, 25.00, CURRENT_DATE + INTERVAL '365 days')`,
-      [medId, supplierId, `B-LS-1-${ts}`]
+       VALUES ($1, $2, $3, 20, 20, 15.00, 25.00, CURRENT_DATE + INTERVAL '365 days') RETURNING id`,
+      [medId, supplierId, `B-LS-1-${ts}`], fixtures.batches
     );
 
     const initialAlerts = await db.query(
@@ -133,6 +218,7 @@ const runTests = async () => {
       },
       adminToken
     );
+    captureSale(sale1);
     assert.strictEqual(sale1.status, 201, `Expected 201, got ${JSON.stringify(sale1.body)}`);
 
     const warnAlerts = await db.query(
@@ -157,6 +243,7 @@ const runTests = async () => {
       },
       adminToken
     );
+    captureSale(sale2);
     assert.strictEqual(sale2.status, 201);
 
     const dangerAlerts = await db.query(
@@ -171,26 +258,24 @@ const runTests = async () => {
 
     // 5. Rolled-back sale must not leave orphaned low_stock alerts
     console.log('[5/7] Testing transaction rollback safety on failed credit sale...');
-    const medBRes = await db.query(
+    const medBId = await insertFixture(
       `INSERT INTO medicines (category_id, name, strength, selling_price, cost_price, reorder_level)
        VALUES ($1, $2, '10mg', 100.00, 60.00, 5)
        RETURNING id`,
-      [categoryId, `RollbackMed ${ts}`]
+      [categoryId, `RollbackMed ${ts}`], fixtures.medicines
     );
-    const medBId = medBRes.rows[0].id;
 
-    await db.query(
+    await insertFixture(
       `INSERT INTO batches (medicine_id, supplier_id, batch_number, initial_quantity, current_quantity, purchase_price, selling_price, expiry_date)
-       VALUES ($1, $2, $3, 10, 10, 60.00, 100.00, CURRENT_DATE + INTERVAL '365 days')`,
-      [medBId, supplierId, `B-RB-${ts}`]
+       VALUES ($1, $2, $3, 10, 10, 60.00, 100.00, CURRENT_DATE + INTERVAL '365 days') RETURNING id`,
+      [medBId, supplierId, `B-RB-${ts}`], fixtures.batches
     );
 
-    const custRes = await db.query(
+    const custId = await insertFixture(
       `INSERT INTO customers (name, phone, credit_limit, current_balance)
        VALUES ($1, $2, 100.00, 90.00) RETURNING id`,
-      [`LowStockCust ${ts}`, `077${ts.toString().slice(-7)}`]
+      [`LowStockCust ${ts}`, `077${crypto.randomInt(10000000).toString().padStart(7, '0')}`], fixtures.customers
     );
-    const custId = custRes.rows[0].id;
 
     // Attempting 8 units = Rs 800 on credit -> breaches limit -> must rollback
     const failedSale = await request(
@@ -215,10 +300,10 @@ const runTests = async () => {
 
     // 6. Expired batches must NOT count toward sellable stock
     console.log('[6/7] Verifying expired batches do not resolve low_stock alert...');
-    await db.query(
+    await insertFixture(
       `INSERT INTO batches (medicine_id, supplier_id, batch_number, initial_quantity, current_quantity, purchase_price, selling_price, expiry_date)
-       VALUES ($1, $2, $3, 50, 50, 15.00, 25.00, CURRENT_DATE - INTERVAL '5 days')`,
-      [medId, supplierId, `B-LS-EXP-${ts}`]
+       VALUES ($1, $2, $3, 50, 50, 15.00, 25.00, CURRENT_DATE - INTERVAL '5 days') RETURNING id`,
+      [medId, supplierId, `B-LS-EXP-${ts}`], fixtures.batches
     );
 
     const afterExpiredCheck = await db.query(
@@ -230,10 +315,10 @@ const runTests = async () => {
 
     // 7. Replenishment above reorder_level auto-resolves alert + RBAC on generate-low-stock
     console.log('[7/7] Testing auto-resolution upon valid stock replenishment & RBAC on /api/alerts/generate-low-stock...');
-    await db.query(
+    await insertFixture(
       `INSERT INTO batches (medicine_id, supplier_id, batch_number, initial_quantity, current_quantity, purchase_price, selling_price, expiry_date)
-       VALUES ($1, $2, $3, 25, 25, 15.00, 25.00, CURRENT_DATE + INTERVAL '365 days')`,
-      [medId, supplierId, `B-LS-REPL-${ts}`]
+       VALUES ($1, $2, $3, 25, 25, 15.00, 25.00, CURRENT_DATE + INTERVAL '365 days') RETURNING id`,
+      [medId, supplierId, `B-LS-REPL-${ts}`], fixtures.batches
     );
 
     const resolvedCheck = await db.query(
@@ -256,8 +341,12 @@ const runTests = async () => {
     console.log(' All M1-W6-01 Low-Stock Alert Tests Passed (7/7)!');
     console.log('====================================================');
   } finally {
-    server.close();
-    await db.closePool();
+    try {
+      await cleanupFixtures(fixtures);
+    } finally {
+      server.close();
+      await db.closePool();
+    }
   }
 };
 

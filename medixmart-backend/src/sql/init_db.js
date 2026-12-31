@@ -5,8 +5,16 @@
 const fs = require('fs');
 const path = require('path');
 const db = require('../config/db');
+const assertIntegrationDatabase = require('../../tests/integration/helpers/databaseSafety');
 
 const applySchema = async () => {
+  // Imported use is the integration-test path. Require an explicit opt-in and
+  // verify the live database before even reading or executing schema scripts.
+  // Direct `node src/sql/init_db.js` retains the existing development workflow.
+  if (require.main !== module || db.integrationTest.enabled) {
+    await assertIntegrationDatabase(db);
+  }
+
   const sqlDir = __dirname;
   const files = fs
     .readdirSync(sqlDir)
@@ -29,11 +37,10 @@ if (require.main === module) {
       process.exit(0);
     })
     .catch(async (err) => {
-      console.error('[DB ERROR] Failed to apply schema:', err);
+      console.error('[DB ERROR] Failed to apply schema:', err.message);
       await db.closePool();
       process.exit(1);
     });
 }
 
 module.exports = applySchema;
-

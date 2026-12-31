@@ -10,6 +10,9 @@ const db = require('../../src/config/db');
 const config = require('../../src/config/environment');
 
 async function runRBACTests() {
+  await require('./helpers/databaseSafety')(db);
+  await require('../../src/sql/init_db')();
+  await require('../../src/sql/seed_admin')({ seedPharmacist: true });
   console.log('====================================================');
   console.log(' Starting M1-W2-02 Route Protection & RBAC Tests');
   console.log('====================================================');

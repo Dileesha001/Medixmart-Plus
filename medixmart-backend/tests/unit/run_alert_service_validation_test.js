@@ -7,6 +7,9 @@ const db = {
   async query(sql, params = []) {
     calls.push({ sql, params });
     if (sql.includes('COUNT(*)::int AS total')) return { rows: [{ total: 0 }] };
+    if (sql.includes('generate_expiry_alerts_for_batches')) {
+      return { rows: [{ expired_alerts_created: 1, warning_alerts_created: 2, alerts_auto_resolved: 3 }] };
+    }
     return { rows: [] };
   }
 };
@@ -81,6 +84,33 @@ async function run() {
   calls.length = 0;
   await alertService.getAlerts({ offset: 2147483647 });
   assert.deepStrictEqual(calls[0].params, [false, 50, 2147483647]);
+  calls.length = 0;
+  await assert.rejects(alertService.generateExpiryAlertsForBatches(7, null), (error) => error.name === 'ValidationError');
+  await assert.rejects(alertService.generateExpiryAlertsForBatches(7, [1, 0]), (error) => error.name === 'ValidationError');
+  await assert.rejects(alertService.generateExpiryAlertsForBatches(7, [1, '2abc']), (error) => error.name === 'ValidationError');
+  await assert.rejects(alertService.generateExpiryAlertsForBatches(7, {}), (error) => error.name === 'ValidationError');
+  await assert.rejects(alertService.generateExpiryAlertsForBatches(0, [1]), (error) => error.name === 'ValidationError');
+  assert.strictEqual(calls.length, 0, 'Invalid scoped batch IDs must be rejected before SQL');
+
+  await alertService.generateExpiryAlerts(7);
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].sql, 'SELECT * FROM generate_expiry_alerts($1)');
+  assert.deepStrictEqual(calls[0].params, [7], 'The existing global service retains its original SQL signature');
+  calls.length = 0;
+
+  const emptyScopedResult = await alertService.generateExpiryAlertsForBatches(7, []);
+  assert.deepStrictEqual(emptyScopedResult, {
+    expired_alerts_created: 0,
+    warning_alerts_created: 0,
+    alerts_auto_resolved: 0
+  });
+  assert.strictEqual(calls.length, 0, 'An empty scoped batch list must not execute SQL');
+
+  const scopedResult = await alertService.generateExpiryAlertsForBatches(7, [12, '13', 12]);
+  assert.deepStrictEqual(scopedResult, { expired_alerts_created: 1, warning_alerts_created: 2, alerts_auto_resolved: 3 });
+  assert.strictEqual(calls.length, 1);
+  assert.match(calls[0].sql, /generate_expiry_alerts_for_batches\(\$1, \$2::int\[\]\)/);
+  assert.deepStrictEqual(calls[0].params, [7, [12, 13]], 'Scoped IDs are validated, de-duplicated and parameterized');
   console.log('[PASS] Alert service validates direct filters, preserves defaults and limit cap, and parameterizes SQL');
 }
 

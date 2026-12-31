@@ -10,12 +10,49 @@
  */
 const assert = require('assert');
 const http = require('http');
+const crypto = require('crypto');
+const bcrypt = require('bcrypt');
 const app = require('../../src/app');
 const db = require('../../src/config/db');
 const applySchema = require('../../src/sql/init_db');
-const seedAdmin = require('../../src/sql/seed_admin');
+const assertIntegrationDatabase = require('./helpers/databaseSafety');
 const expiryJob = require('../../src/jobs/expiryJob');
 const jobManager = require('../../src/jobs');
+
+const cleanupFixtures = async ({ users, customers, messageLogs }) => {
+  if (!users.length && !customers.length && !messageLogs.length) return;
+  const client = await db.getClient();
+  let discardClient;
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT id FROM users WHERE id = ANY($1::int[]) FOR UPDATE', [users]);
+    await client.query('SELECT id FROM customers WHERE id = ANY($1::int[]) FOR UPDATE', [customers]);
+    // Customer deletion cascades to messages. Block it if any untracked message exists.
+    const otherMessages = await client.query(
+      `SELECT id FROM customer_message_logs WHERE customer_id = ANY($1::int[]) AND NOT (id = ANY($2::int[]))`,
+      [customers, messageLogs]
+    );
+    const otherReferences = await client.query(
+      `SELECT id FROM sales WHERE user_id = ANY($1::int[]) OR customer_id = ANY($2::int[])
+       UNION ALL SELECT id FROM credit_payments WHERE recorded_by = ANY($1::int[]) OR customer_id = ANY($2::int[])
+       UNION ALL SELECT id FROM admin_audit_logs WHERE actor_user_id = ANY($1::int[])
+       UNION ALL SELECT id FROM pharmacy_settings WHERE updated_by = ANY($1::int[])`, [users, customers]
+    );
+    if (otherMessages.rows.length || otherReferences.rows.length) {
+      throw new Error('Unexpected records reference jobs fixtures; cleanup blocked.');
+    }
+    await client.query('DELETE FROM customer_message_logs WHERE id = ANY($1::int[]) AND customer_id = ANY($2::int[])',
+      [messageLogs, customers]);
+    await client.query('DELETE FROM customers WHERE id = ANY($1::int[])', [customers]);
+    await client.query('DELETE FROM users WHERE id = ANY($1::int[])', [users]);
+    await client.query('COMMIT');
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch (rollbackError) { discardClient = rollbackError; }
+    throw error;
+  } finally {
+    client.release(discardClient);
+  }
+};
 
 const request = (server, method, path, body = null, token = null) => {
   return new Promise((resolve, reject) => {
@@ -59,23 +96,37 @@ const runTests = async () => {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const originalNodeEnv = process.env.NODE_ENV;
   let poolClosedByShutdown = false;
+  let fixturesCleaned = false;
+  const fixtures = { users: [], customers: [], messageLogs: [] };
+  const runId = `${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+  const adminUsername = `jobs_admin_${runId}`;
+  const pharmUsername = `jobs_pharm_${runId}`;
+  const password = 'JobsFixture@1';
 
   try {
     // 1. Setup schema & auth tokens
     console.log('[1/5] Applying schemas and acquiring Admin & Pharmacist tokens...');
+    await assertIntegrationDatabase(db);
     await applySchema();
-    await seedAdmin({ seedPharmacist: true });
+    const passwordHash = await bcrypt.hash(password, 10);
+    for (const [username, role] of [[adminUsername, 'admin'], [pharmUsername, 'pharmacist']]) {
+      const user = await db.query(
+        'INSERT INTO users (username, password_hash, role, is_active) VALUES ($1, $2, $3, TRUE) RETURNING id',
+        [username, passwordHash, role]
+      );
+      fixtures.users.push(user.rows[0].id);
+    }
 
     const adminLogin = await request(server, 'POST', '/api/auth/login', {
-      username: process.env.ADMIN_DEFAULT_USERNAME || 'admin',
-      password: process.env.ADMIN_DEFAULT_PASSWORD || 'Admin@Medix123'
+      username: adminUsername,
+      password
     });
     assert.strictEqual(adminLogin.status, 200);
     const adminToken = adminLogin.body.data.token;
 
     const pharmLogin = await request(server, 'POST', '/api/auth/login', {
-      username: 'pharmacist1',
-      password: process.env.PHARMACIST_DEFAULT_PASSWORD || 'Pharm@Medix123'
+      username: pharmUsername,
+      password
     });
     assert.strictEqual(pharmLogin.status, 200);
     const pharmToken = pharmLogin.body.data.token;
@@ -113,30 +164,32 @@ const runTests = async () => {
 
     // 4. Duplicate birthday messaging guard
     console.log('[4/5] Testing database-level same-day duplicate birthday greeting guard...');
-    const ts = Date.now();
     const custRes = await db.query(
       `INSERT INTO customers (name, phone, date_of_birth)
        VALUES ($1, $2, CURRENT_DATE)
        RETURNING id`,
-      [`BirthdayCust ${ts}`, `071${ts.toString().slice(-7)}`]
+      [`BirthdayCust ${runId}`, `071${crypto.randomInt(10000000).toString().padStart(7, '0')}`]
     );
     const custId = custRes.rows[0].id;
+    fixtures.customers.push(custId);
 
     // First greeting on today's date succeeds
-    await db.query(
+    const firstMessage = await db.query(
       `INSERT INTO customer_message_logs (customer_id, message_type, channel, sent_date, status, message_preview)
-       VALUES ($1, 'birthday', 'sms', CURRENT_DATE, 'sent', 'Happy Birthday!')`,
+       VALUES ($1, 'birthday', 'sms', CURRENT_DATE, 'sent', 'Happy Birthday!') RETURNING id`,
       [custId]
     );
+    fixtures.messageLogs.push(firstMessage.rows[0].id);
 
     // Second greeting on the same date must be rejected by uq_customer_message_per_day (23505)
     let duplicateRejected = false;
     try {
-      await db.query(
+      const secondMessage = await db.query(
         `INSERT INTO customer_message_logs (customer_id, message_type, channel, sent_date, status, message_preview)
-         VALUES ($1, 'birthday', 'sms', CURRENT_DATE, 'sent', 'Happy Birthday Again!')`,
+         VALUES ($1, 'birthday', 'sms', CURRENT_DATE, 'sent', 'Happy Birthday Again!') RETURNING id`,
         [custId]
       );
+      fixtures.messageLogs.push(secondMessage.rows[0].id);
     } catch (err) {
       assert.strictEqual(err.code, '23505', `Expected unique_violation 23505, got ${err.code}`);
       duplicateRejected = true;
@@ -145,6 +198,9 @@ const runTests = async () => {
     console.log('      Passed: uq_customer_message_per_day blocked duplicate birthday greeting.\n');
 
     // 5. Graceful shutdown sequence
+    // Shutdown closes the pool, so clean up before exercising it.
+    await cleanupFixtures(fixtures);
+    fixturesCleaned = true;
     console.log('[5/5] Testing jobManager.stopAll() & gracefulShutdown sequence...');
     expiryJob.start({ cronExpression: '0 6 * * *', runOnStartup: false });
     assert.strictEqual(expiryJob.getStatus().isScheduled, true);
@@ -168,13 +224,14 @@ const runTests = async () => {
     console.log(' All M1-W6-02 Jobs & Observability Tests Passed (5/5)!');
     console.log('====================================================');
   } finally {
-    process.env.NODE_ENV = originalNodeEnv;
-    jobManager.stopAll();
-    if (server.listening) {
-      server.close();
-    }
-    if (!poolClosedByShutdown) {
-      await db.closePool();
+    try {
+      if (!fixturesCleaned) await cleanupFixtures(fixtures);
+    } finally {
+      if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = originalNodeEnv;
+      jobManager.stopAll();
+      if (server.listening) server.close();
+      if (!poolClosedByShutdown) await db.closePool();
     }
   }
 };
