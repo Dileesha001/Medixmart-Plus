@@ -21,6 +21,7 @@ import '../../providers/staff_user_provider.dart';
 import '../../providers/supplier_provider.dart';
 import '../../services/api_client.dart';
 import '../../services/customer_service.dart';
+import '../../services/report_service.dart';
 import '../../utils/formatters.dart';
 import '../../utils/keyboard_shortcuts.dart';
 import '../../widgets/alert_feed_item.dart';
@@ -42,6 +43,7 @@ import '../credit/outstanding_credit_screen.dart';
 import '../customers/customers_screen.dart';
 import '../medicines/medicines_screen.dart';
 import '../pos/pos_screen.dart';
+import '../reports/reports_screen.dart';
 import '../suppliers/suppliers_screen.dart';
 import '../stock/receive_stock_screen.dart';
 
@@ -531,7 +533,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         item.id == 'suppliers' ||
         item.id == 'customers' ||
         item.id == 'receive_batches' ||
-        item.id == 'alerts') {
+        item.id == 'alerts' ||
+        item.id == 'reports') {
       _selectNavItem(item.id);
       return;
     }
@@ -731,6 +734,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               );
             } else if (selectedNavId == 'alerts') {
               mainArea = AlertsScreen(
+                showMenuButton: !showPermanentSidebar,
+                onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+              );
+            } else if (selectedNavId == 'reports') {
+              mainArea = ReportsScreen(
+                service: ReportService(context.read<ApiClient>()),
                 showMenuButton: !showPermanentSidebar,
                 onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
               );
