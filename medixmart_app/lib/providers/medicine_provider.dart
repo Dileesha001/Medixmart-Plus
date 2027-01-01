@@ -116,6 +116,53 @@ class MedicineProvider extends ChangeNotifier {
     return medicine;
   }
 
+  /// Returns [medicine] with `categoryName` resolved from [_categories] (or a
+  /// matching cached record with the same `categoryId`) when missing, without
+  /// replacing stock, status, or FEFO fields.
+  MedicineModel enrichCategoryName(MedicineModel medicine) {
+    final enriched = _enrichCategoryName(medicine);
+    if (enriched.categoryName != null &&
+        enriched.categoryName!.trim().isNotEmpty) {
+      return enriched;
+    }
+    final cached = findById(medicine.id);
+    if (cached != null &&
+        cached.categoryId == medicine.categoryId &&
+        cached.categoryName != null &&
+        cached.categoryName!.trim().isNotEmpty) {
+      return medicine.copyWith(categoryName: cached.categoryName);
+    }
+    return enriched;
+  }
+
+  /// Reconciles an already-cached catalog/selector entry for [medicine.id]
+  /// with a fresher snapshot (e.g., from a Dashboard Watchlist handoff)
+  /// without issuing a network call or inserting rows outside the active page.
+  MedicineModel reconcileMedicine(MedicineModel medicine) {
+    final enriched = enrichCategoryName(medicine);
+    var changed = false;
+
+    final medIndex = _medicines.indexWhere((m) => m.id == enriched.id);
+    if (medIndex != -1) {
+      final updated = List<MedicineModel>.from(_medicines);
+      updated[medIndex] = enriched;
+      _medicines = List.unmodifiable(updated);
+      changed = true;
+    }
+
+    final selIndex =
+        _selectableMedicines.indexWhere((m) => m.id == enriched.id);
+    if (selIndex != -1) {
+      _syncSelectableCache(enriched);
+      changed = true;
+    }
+
+    if (changed) {
+      _safeNotify();
+    }
+    return enriched;
+  }
+
   /// Resolves a medicine by [id] from the loaded catalog or active selector cache.
   MedicineModel? findById(int? id) {
     if (id == null) return null;

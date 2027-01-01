@@ -836,6 +836,111 @@ void main() {
       expect(provider.hasLiveWatchlistSourceMedicines, isTrue);
     });
 
+    test(
+        'buildLiveWatchlistItems clamps month-end and leap-year 7-month expiry boundaries identically to MedicineModel',
+        () async {
+      Future<List<InventoryWatchlistItemData>> loadAt(
+        DateTime now,
+        List<MedicineModel> meds,
+      ) async {
+        final medService = _FakeMedicineService()
+          ..onFetchMedicines = ({
+            String? search,
+            int? categoryId,
+            String isActive = 'true',
+            int page = 1,
+            int limit = 20,
+          }) async =>
+              PaginatedResponse<MedicineModel>(
+                items: meds,
+                pagination: PaginationMeta(
+                  page: 1,
+                  limit: limit,
+                  totalRecords: meds.length,
+                  totalPages: 1,
+                  hasNextPage: false,
+                  hasPrevPage: false,
+                ),
+              );
+        final provider = DashboardProvider(
+          medicineService: medService,
+          clock: () => now,
+          autoRefreshInterval: null,
+        );
+        addTearDown(provider.dispose);
+        await provider.refresh();
+        return provider.buildLiveWatchlistItems();
+      }
+
+      // Non-leap year: 2026-07-31 + 7 months => cutoff 2027-02-28
+      final nonLeapRows = await loadAt(DateTime(2026, 7, 31, 10, 0), [
+        MedicineModel(
+          id: 1,
+          categoryId: 1,
+          categoryName: 'Analgesics',
+          name: 'At Cutoff Feb 28',
+          sellingPrice: 100,
+          reorderLevel: 10,
+          availableStock: 40,
+          earliestBatchNumber: 'B-FEB28',
+          earliestExpiryDate: DateTime(2027, 2, 28),
+        ),
+        MedicineModel(
+          id: 2,
+          categoryId: 1,
+          categoryName: 'Analgesics',
+          name: 'After Cutoff Mar 01',
+          sellingPrice: 100,
+          reorderLevel: 10,
+          availableStock: 40,
+          earliestBatchNumber: 'B-MAR01',
+          earliestExpiryDate: DateTime(2027, 3, 1),
+        ),
+      ]);
+      expect(
+        nonLeapRows.firstWhere((r) => r.medicineId == 1).statusTone,
+        StatusTone.expiring7M,
+      );
+      expect(
+        nonLeapRows.firstWhere((r) => r.medicineId == 2).statusTone,
+        StatusTone.inStock,
+      );
+
+      // Leap year: 2027-07-31 + 7 months => cutoff 2028-02-29
+      final leapRows = await loadAt(DateTime(2027, 7, 31, 10, 0), [
+        MedicineModel(
+          id: 3,
+          categoryId: 1,
+          categoryName: 'Analgesics',
+          name: 'Leap Cutoff Feb 29',
+          sellingPrice: 100,
+          reorderLevel: 10,
+          availableStock: 40,
+          earliestBatchNumber: 'B-FEB29',
+          earliestExpiryDate: DateTime(2028, 2, 29),
+        ),
+        MedicineModel(
+          id: 4,
+          categoryId: 1,
+          categoryName: 'Analgesics',
+          name: 'Leap After Mar 01',
+          sellingPrice: 100,
+          reorderLevel: 10,
+          availableStock: 40,
+          earliestBatchNumber: 'B-MAR01L',
+          earliestExpiryDate: DateTime(2028, 3, 1),
+        ),
+      ]);
+      expect(
+        leapRows.firstWhere((r) => r.medicineId == 3).statusTone,
+        StatusTone.expiring7M,
+      );
+      expect(
+        leapRows.firstWhere((r) => r.medicineId == 4).statusTone,
+        StatusTone.inStock,
+      );
+    });
+
     test('handles independent partial API failures cleanly', () async {
       final saleService = _FakeSaleService()
         ..onFetchSales = (_) async => throw const ApiException(

@@ -111,7 +111,7 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
   late final TextEditingController _searchController;
   final FocusNode _searchFocusNode = FocusNode();
   VoidCallback? _unregisterShortcuts;
-  int? _handledInitialDetailId;
+  MedicineModel? _handledInitialDetail;
 
   @override
   void initState() {
@@ -153,15 +153,18 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
       });
     }
     if (widget.initialDetailMedicine != null &&
-        widget.initialDetailMedicine?.id != oldWidget.initialDetailMedicine?.id) {
-      _handledInitialDetailId = null;
+        !identical(
+          widget.initialDetailMedicine,
+          oldWidget.initialDetailMedicine,
+        )) {
+      _handledInitialDetail = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           _openInitialDetailIfPending();
         }
       });
     } else if (widget.initialDetailMedicine == null) {
-      _handledInitialDetailId = null;
+      _handledInitialDetail = null;
     }
   }
 
@@ -183,19 +186,11 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
 
   void _openInitialDetailIfPending() {
     final target = widget.initialDetailMedicine;
-    if (target == null || _handledInitialDetailId == target.id) return;
-    _handledInitialDetailId = target.id;
+    if (target == null || identical(_handledInitialDetail, target)) return;
+    _handledInitialDetail = target;
     widget.onInitialDetailHandled?.call();
     final provider = context.read<MedicineProvider>();
-    final resolved = provider.findById(target.id);
-    final latest = resolved == null
-        ? target
-        : ((resolved.categoryName == null ||
-                    resolved.categoryName!.trim().isEmpty) &&
-                target.categoryName != null &&
-                target.categoryName!.trim().isNotEmpty
-            ? resolved.copyWith(categoryName: target.categoryName)
-            : resolved);
+    final latest = provider.reconcileMedicine(target);
     final isAdmin = context.read<AuthProvider?>()?.user?.isAdmin ?? false;
     unawaited(_openMedicineDetail(latest, isAdmin: isAdmin));
   }

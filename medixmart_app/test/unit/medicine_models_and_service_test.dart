@@ -205,6 +205,90 @@ void main() {
       expect(healthySummary.hasOperationalAlert, isFalse);
     });
 
+    test(
+        'addCalendarMonthsClamped and evaluateStock clamp month-end and leap-year expiry boundaries like PostgreSQL INTERVAL',
+        () {
+      // Direct calendar-month clamping checks
+      expect(
+        MedicineModel.addCalendarMonthsClamped(DateTime(2026, 7, 31), 7),
+        DateTime(2027, 2, 28),
+      );
+      expect(
+        MedicineModel.addCalendarMonthsClamped(DateTime(2027, 7, 31), 7),
+        DateTime(2028, 2, 29),
+      );
+      expect(
+        MedicineModel.addCalendarMonthsClamped(DateTime(2026, 3, 31), 6),
+        DateTime(2026, 9, 30),
+      );
+      expect(
+        MedicineModel.addCalendarMonthsClamped(DateTime(2028, 2, 29), 7),
+        DateTime(2028, 9, 29),
+      );
+      expect(
+        MedicineModel.addCalendarMonthsClamped(DateTime(2026, 8, 31), 7),
+        DateTime(2027, 3, 31),
+      );
+
+      MedicineModel medExpiringOn(DateTime expiry) => MedicineModel(
+            id: 99,
+            categoryId: 1,
+            name: 'Boundary Test Med',
+            sellingPrice: 100,
+            costPrice: 70,
+            reorderLevel: 10,
+            availableStock: 50,
+            earliestBatchNumber: 'B-BOUND',
+            earliestExpiryDate: expiry,
+          );
+
+      // Non-leap year month-end: 2026-07-31 + 7 months => cutoff 2027-02-28
+      final nonLeapNow = DateTime(2026, 7, 31, 14, 30);
+      final nonLeapCutoff =
+          medExpiringOn(DateTime(2027, 2, 28)).evaluateStock(now: nonLeapNow);
+      expect(nonLeapCutoff.state, MedicineStockState.expiringSoon);
+      expect(nonLeapCutoff.isExpiringWithinReturnWindow, isTrue);
+
+      final nonLeapDayAfter =
+          medExpiringOn(DateTime(2027, 3, 1)).evaluateStock(now: nonLeapNow);
+      expect(nonLeapDayAfter.state, MedicineStockState.inStock);
+      expect(nonLeapDayAfter.isExpiringWithinReturnWindow, isFalse);
+
+      // Leap year month-end: 2027-07-31 + 7 months => cutoff 2028-02-29
+      final leapNow = DateTime(2027, 7, 31, 9, 0);
+      final leapCutoff =
+          medExpiringOn(DateTime(2028, 2, 29)).evaluateStock(now: leapNow);
+      expect(leapCutoff.state, MedicineStockState.expiringSoon);
+      expect(leapCutoff.isExpiringWithinReturnWindow, isTrue);
+
+      final leapDayAfter =
+          medExpiringOn(DateTime(2028, 3, 1)).evaluateStock(now: leapNow);
+      expect(leapDayAfter.state, MedicineStockState.inStock);
+      expect(leapDayAfter.isExpiringWithinReturnWindow, isFalse);
+
+      // 31-day -> 30-day month clamp: 2026-03-31 + 6 months => cutoff 2026-09-30
+      final thirtyDayNow = DateTime(2026, 3, 31);
+      final thirtyDayCutoff = medExpiringOn(DateTime(2026, 9, 30))
+          .evaluateStock(now: thirtyDayNow, expiryWindowMonths: 6);
+      expect(thirtyDayCutoff.state, MedicineStockState.expiringSoon);
+      expect(thirtyDayCutoff.isExpiringWithinReturnWindow, isTrue);
+
+      final thirtyDayAfter = medExpiringOn(DateTime(2026, 10, 1))
+          .evaluateStock(now: thirtyDayNow, expiryWindowMonths: 6);
+      expect(thirtyDayAfter.state, MedicineStockState.inStock);
+      expect(thirtyDayAfter.isExpiringWithinReturnWindow, isFalse);
+
+      // Leap-day origin: 2028-02-29 + 7 months => cutoff 2028-09-29
+      final leapDayOrigin = DateTime(2028, 2, 29);
+      final leapOriginCutoff = medExpiringOn(DateTime(2028, 9, 29))
+          .evaluateStock(now: leapDayOrigin);
+      expect(leapOriginCutoff.state, MedicineStockState.expiringSoon);
+
+      final leapOriginDayAfter = medExpiringOn(DateTime(2028, 9, 30))
+          .evaluateStock(now: leapDayOrigin);
+      expect(leapOriginDayAfter.state, MedicineStockState.inStock);
+    });
+
     test('MedicineInput.toJson trims strings and converts empty optionals to null',
         () {
       const input = MedicineInput(

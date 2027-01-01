@@ -1501,4 +1501,123 @@ void main() {
     expect(find.text('Deactivate Medicine'), findsOneWidget);
     expect(find.byKey(const Key('medicine_detail_dialog')), findsNothing);
   });
+
+  testWidgets(
+      'MedicinesScreen preserves fresher initialDetailMedicine stock/status/FEFO over older cached catalog while enriching missing categoryName',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final service = _InMemoryMedicineService(
+      medicines: [
+        MedicineModel(
+          id: 701,
+          categoryId: 2,
+          categoryName: 'Antibiotics',
+          name: 'Amoxicillin 250mg',
+          genericName: 'Amoxicillin Trihydrate',
+          brand: 'GSK',
+          dosageForm: 'Capsule',
+          strength: '250mg',
+          sellingPrice: 450.0,
+          costPrice: 320.0,
+          reorderLevel: 10,
+          availableStock: 15,
+          earliestBatchNumber: 'B-OLD-01',
+          earliestExpiryDate: DateTime(2028, 6, 15),
+        ),
+      ],
+    );
+    final provider = MedicineProvider(
+      service: service,
+      searchDebounce: const Duration(milliseconds: 10),
+    );
+    // Load and cache older stock (15 units) earlier
+    await provider.ensureLoaded();
+    expect(provider.hasLoadedOnce, isTrue);
+    expect(provider.findById(701)?.availableStock, 15);
+
+    // Handoff from refreshed Watchlist reports 0 units, new FEFO batch, and
+    // omitted categoryName that should be enriched without clobbering stock
+    final freshHandoff = MedicineModel(
+      id: 701,
+      categoryId: 2,
+      categoryName: null,
+      name: 'Amoxicillin 250mg',
+      genericName: 'Amoxicillin Trihydrate',
+      brand: 'GSK',
+      dosageForm: 'Capsule',
+      strength: '250mg',
+      sellingPrice: 450.0,
+      costPrice: 320.0,
+      reorderLevel: 10,
+      availableStock: 0,
+      earliestBatchNumber: 'B-NEW-02',
+      earliestExpiryDate: DateTime(2027, 2, 10),
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(
+            value: AuthProvider(
+              initialStatus: AuthStatus.authenticated,
+              initialUser: adminUser,
+              initialToken: 'test-token',
+            ),
+          ),
+          ChangeNotifierProvider<MedicineProvider>.value(value: provider),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: MedicinesScreen(
+              initialDetailMedicine: freshHandoff,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final detailDialog = find.byKey(const Key('medicine_detail_dialog'));
+    expect(detailDialog, findsOneWidget);
+    expect(
+      find.descendant(of: detailDialog, matching: find.text('00 Units')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: detailDialog, matching: find.text('15 Units')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: detailDialog, matching: find.text('Out of Stock')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: detailDialog, matching: find.text('B-NEW-02')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: detailDialog, matching: find.text('2027-02-10')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: detailDialog, matching: find.text('B-OLD-01')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: detailDialog, matching: find.text('Antibiotics')),
+      findsOneWidget,
+    );
+
+    // Dismissing the dialog also shows the reconciled fresh stock on the row
+    await tester.tap(find.byKey(const Key('medicine_detail_close')));
+    await tester.pumpAndSettle();
+    expect(find.text('00 Units'), findsOneWidget);
+    expect(find.text('Out of Stock'), findsOneWidget);
+    expect(find.text('15 Units'), findsNothing);
+  });
 }

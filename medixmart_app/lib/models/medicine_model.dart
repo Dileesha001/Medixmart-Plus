@@ -125,6 +125,23 @@ class MedicineModel {
   double? get marginPercent =>
       sellingPrice > 0 ? ((sellingPrice - costPrice) / sellingPrice) * 100 : null;
 
+  /// Adds [months] calendar months to [date], clamping the day of month to the
+  /// last valid day of the destination month to match PostgreSQL
+  /// `CURRENT_DATE + INTERVAL '<N> months'` semantics (for example,
+  /// `2026-07-31 + 7 months` -> `2027-02-28`, and `2027-07-31 + 7 months` ->
+  /// `2028-02-29`).
+  static DateTime addCalendarMonthsClamped(DateTime date, int months) {
+    final totalMonths = (date.year * 12) + (date.month - 1) + months;
+    final targetYear = totalMonths >= 0
+        ? totalMonths ~/ 12
+        : -((-totalMonths + 11) ~/ 12);
+    final targetMonth = (totalMonths - (targetYear * 12)) + 1;
+    final lastDayOfTargetMonth = DateTime(targetYear, targetMonth + 1, 0).day;
+    final clampedDay =
+        date.day > lastDayOfTargetMonth ? lastDayOfTargetMonth : date.day;
+    return DateTime(targetYear, targetMonth, clampedDay);
+  }
+
   /// Evaluates the operational stock and FEFO status for catalog rows,
   /// mobile cards, and the Medicine Detail modal.
   MedicineStockSummary evaluateStock({
@@ -133,10 +150,9 @@ class MedicineModel {
   }) {
     final current = (now ?? DateTime.now()).toLocal();
     final today = DateTime(current.year, current.month, current.day);
-    final returnWindowEnd = DateTime(
-      today.year,
-      today.month + expiryWindowMonths,
-      today.day,
+    final returnWindowEnd = addCalendarMonthsClamped(
+      today,
+      expiryWindowMonths,
     );
 
     final DateTime? expiryDay = earliestExpiryDate != null
