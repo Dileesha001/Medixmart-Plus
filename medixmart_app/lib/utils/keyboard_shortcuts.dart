@@ -59,10 +59,10 @@ class MmShortcutDefinition {
 }
 
 /// Single source of truth for Medixmart Plus desktop keyboard shortcuts
-/// (17 total for Admin, 16 for Pharmacist with `Alt+7 Admin` hidden).
+/// (18 total for Admin, 17 for Pharmacist with `Alt+8 Admin` hidden).
 abstract final class MmShortcutCatalog {
   static const String pharmacistRbacNotice =
-      'Admin-only shortcuts (Alt+7 Administration) are hidden automatically for Pharmacist sessions.';
+      'Admin-only shortcuts (Alt+8 Administration) are hidden automatically for Pharmacist sessions.';
 
   static const List<MmShortcutDefinition> all = [
     // Global & Search (5)
@@ -128,7 +128,7 @@ abstract final class MmShortcutCatalog {
       keywords: ['focus', 'back', 'previous', 'form'],
     ),
 
-    // Workspace Navigation (7 Admin / 6 Pharmacist)
+    // Workspace Navigation (8 Admin / 7 Pharmacist)
     MmShortcutDefinition(
       id: 'nav_dashboard',
       action: 'Live Dashboard',
@@ -178,10 +178,18 @@ abstract final class MmShortcutCatalog {
       keywords: ['expiry', 'low stock', 'warnings', 'alerts'],
     ),
     MmShortcutDefinition(
+      id: 'nav_customers',
+      action: 'Customers',
+      modifierKey: 'Alt',
+      primaryKey: '7',
+      category: MmShortcutCategory.workspaceNavigation,
+      keywords: ['customers', 'credit', 'debtors', 'birthdays'],
+    ),
+    MmShortcutDefinition(
       id: 'nav_admin',
       action: 'Admin',
       modifierKey: 'Alt',
-      primaryKey: '7',
+      primaryKey: '8',
       category: MmShortcutCategory.workspaceNavigation,
       adminOnly: true,
       keywords: ['administration', 'staff', 'users', 'settings', 'audit', 'admin'],

@@ -8,11 +8,13 @@ import 'package:http/testing.dart';
 import 'package:medixmart_app/config/api_config.dart';
 import 'package:medixmart_app/config/app_release_info.dart';
 import 'package:medixmart_app/models/admin_models.dart';
+import 'package:medixmart_app/models/alert_model.dart';
 import 'package:medixmart_app/models/api_exception.dart';
 import 'package:medixmart_app/providers/admin_workspace_provider.dart';
 import 'package:medixmart_app/providers/auth_provider.dart';
 import 'package:medixmart_app/providers/server_config_provider.dart';
 import 'package:medixmart_app/services/admin_settings_service.dart';
+import 'package:medixmart_app/services/alert_service.dart';
 import 'package:medixmart_app/services/api_client.dart';
 
 class _InMemoryStorage implements TokenStorage {
@@ -842,6 +844,619 @@ void main() {
       expect(provider.isLoadingSettings, isFalse);
       expect(provider.isRefreshingSettings, isFalse);
       expect(provider.settingsError, isNull);
+    });
+  });
+
+  group('Scheduled Jobs observability & manual maintenance sweeps', () {
+    test('parses LowStockScanResult and JobsObservabilityReportModel envelopes accurately', () {
+      final lowStock = LowStockScanResult.fromJson({
+        'message': 'Low-stock check completed.',
+        'stats': {
+          'medicines_checked': 142,
+          'low_stock_alerts_created': 3,
+          'low_stock_alerts_resolved': 1,
+        },
+      });
+      expect(lowStock.message, 'Low-stock check completed.');
+      expect(lowStock.medicinesChecked, 142);
+      expect(lowStock.alertsCreated, 3);
+      expect(lowStock.alertsResolved, 1);
+      expect(lowStock.totalChanges, 4);
+
+      final emptyLowStock = LowStockScanResult.fromJson(const {});
+      expect(emptyLowStock.medicinesChecked, 0);
+      expect(emptyLowStock.totalChanges, 0);
+
+      final report = JobsObservabilityReportModel.fromJson({
+        'activeCount': 2,
+        'anyRunning': true,
+        'jobs': {
+          'expiryJob': {
+            'isScheduled': true,
+            'isRunning': false,
+            'cronExpression': '0 6 * * *',
+            'timezone': 'Asia/Colombo',
+            'expiryWindowMonths': 7,
+            'lastRunTime': '2026-12-05T06:00:00.000Z',
+            'lastRunStatus': 'success',
+            'lastRunStats': {
+              'expired_alerts_created': 1,
+              'warning_alerts_created': 4,
+              'alerts_auto_resolved': 2,
+            },
+          },
+          'birthdayJob': {
+            'isScheduled': true,
+            'isRunning': true,
+            'cronExpression': '0 8 * * *',
+            'timezone': 'Asia/Colombo',
+            'lastRunStatus': 'running',
+          },
+          'inventorySync_job': {
+            'isScheduled': false,
+            'isRunning': false,
+            'lastRunStatus': 'idle',
+          },
+        },
+        'recentLogs': [
+          {
+            'id': 42,
+            'job_name': 'expiryJob',
+            'trigger_source': 'cron',
+            'status': 'success',
+            'summary': {
+              'expired_alerts_created': 1,
+              'warning_alerts_created': 4,
+              'alerts_auto_resolved': 2,
+            },
+            'error_message': null,
+            'duration_ms': 124,
+            'started_at': '2026-12-05T06:00:00.000Z',
+            'completed_at': '2026-12-05T06:00:00.124Z',
+          },
+          {
+            'id': 41,
+            'job_name': 'expiryJob',
+            'trigger_source': 'startup_catchup',
+            'status': 'failed',
+            'summary': {},
+            'error_message': 'Database timeout',
+            'duration_ms': 501,
+            'started_at': '2026-12-04T08:00:00.000Z',
+          },
+          {
+            'id': 40,
+            'job_name': 'birthdayJob',
+            'trigger_source': 'manual',
+            'status': 'skipped',
+            'summary': {'reason': 'already_ran_today'},
+            'duration_ms': 4,
+            'started_at': '2026-12-03T08:00:00.000Z',
+          },
+        ],
+      });
+
+      expect(report.activeCount, 2);
+      expect(report.anyRunning, isTrue);
+      expect(report.runningJobCount, 1);
+      expect(report.jobs.length, 3);
+      expect(report.jobs[0].displayTitle, 'Daily Expiry Check');
+      expect(
+        report.jobs[0].desktopScheduleLine,
+        'expiryJob · 0 6 * * * · Asia/Colombo',
+      );
+      expect(report.jobs[0].statusBadgeLabel, 'Scheduled · Idle');
+      expect(
+        report.jobs[0].formattedStatsSummary,
+        '1 expired · 4 return-window warnings · 2 auto-resolved',
+      );
+
+      expect(report.jobs[1].displayTitle, 'Birthday Greetings Job');
+      expect(report.jobs[1].statusBadgeLabel, 'Running');
+      expect(report.jobs[2].displayTitle, 'Inventory Sync Job');
+      expect(report.jobs[2].statusBadgeLabel, 'Stopped');
+
+      expect(report.succeededLogCount, 1);
+      expect(report.failedLogCount, 1);
+      expect(report.skippedLogCount, 1);
+      expect(
+        report.distinctJobNames,
+        ['birthdayJob', 'expiryJob', 'inventorySync_job'],
+      );
+
+      expect(report.recentLogs[0].triggerLabel, 'Scheduled Cron');
+      expect(report.recentLogs[0].formattedDuration, '124 ms');
+      expect(
+        report.recentLogs[0].summaryOrError,
+        'expired: 1 · return_warnings: 4 · auto_resolved: 2',
+      );
+      expect(report.recentLogs[1].triggerLabel, 'Startup Catch-Up');
+      expect(report.recentLogs[1].summaryOrError, 'Database timeout');
+      expect(report.recentLogs[2].triggerLabel, 'Manual');
+      expect(report.recentLogs[2].statusLabel, 'Skipped');
+    });
+
+    test(
+        'AdminWorkspaceProvider loads jobs status, filters logs, triggers manual sweeps with concurrency lock, and resets cleanly',
+        () async {
+      final storage = _InMemoryStorage({
+        AuthProvider.tokenStorageKey: 'admin-jwt-token',
+      });
+      final requestedPaths = <String>[];
+      Completer<http.Response>? expiryGate;
+      var failNextJobsStatus = false;
+
+      final mockClient = MockClient((request) async {
+        requestedPaths.add('${request.method} ${request.url.path}');
+        if (request.method == 'GET' && request.url.path == '/api/jobs/status') {
+          if (failNextJobsStatus) {
+            failNextJobsStatus = false;
+            return http.Response(
+              jsonEncode({
+                'success': false,
+                'error': {
+                  'code': 'INTERNAL_ERROR',
+                  'message': 'Job registry unreachable.',
+                },
+              }),
+              503,
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'activeCount': 1,
+                'anyRunning': false,
+                'jobs': {
+                  'expiryJob': {
+                    'isScheduled': true,
+                    'isRunning': false,
+                    'cronExpression': '0 6 * * *',
+                    'timezone': 'Asia/Colombo',
+                    'expiryWindowMonths': 7,
+                    'lastRunTime': '2026-12-05T06:00:00.000Z',
+                    'lastRunStatus': 'success',
+                    'lastRunStats': {
+                      'expired_alerts_created': 1,
+                      'warning_alerts_created': 2,
+                      'alerts_auto_resolved': 0,
+                    },
+                  },
+                },
+                'recentLogs': [
+                  {
+                    'id': 10,
+                    'job_name': 'expiryJob',
+                    'trigger_source': 'cron',
+                    'status': 'success',
+                    'summary': {
+                      'expired_alerts_created': 1,
+                      'warning_alerts_created': 2,
+                      'alerts_auto_resolved': 0,
+                    },
+                    'duration_ms': 110,
+                    'started_at': '2026-12-05T06:00:00.000Z',
+                  },
+                  {
+                    'id': 9,
+                    'job_name': 'birthdayJob',
+                    'trigger_source': 'startup_catchup',
+                    'status': 'failed',
+                    'error_message': 'SMTP connection refused',
+                    'duration_ms': 320,
+                    'started_at': '2026-12-04T08:00:00.000Z',
+                  },
+                ],
+              },
+            }),
+            200,
+          );
+        }
+
+        if (request.method == 'POST' &&
+            request.url.path == '/api/alerts/generate-expiry') {
+          if (expiryGate != null) {
+            return expiryGate.future;
+          }
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'message': 'Expiry check complete.',
+                'stats': {
+                  'expired_alerts_created': 2,
+                  'warning_alerts_created': 3,
+                  'alerts_auto_resolved': 1,
+                },
+              },
+            }),
+            200,
+          );
+        }
+
+        if (request.method == 'POST' &&
+            request.url.path == '/api/alerts/generate-low-stock') {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'message': 'Low-stock check completed.',
+                'stats': {
+                  'medicines_checked': 142,
+                  'low_stock_alerts_created': 4,
+                  'low_stock_alerts_resolved': 2,
+                },
+              },
+            }),
+            200,
+          );
+        }
+
+        return http.Response('{}', 404);
+      });
+
+      final apiClient = ApiClient(
+        httpClient: mockClient,
+        tokenStorage: storage,
+        baseUrlOverride: 'http://127.0.0.1:3000/api',
+      );
+      var alertSyncCallbacks = 0;
+      final provider = AdminWorkspaceProvider(
+        service: AdminSettingsService(apiClient),
+        alertService: AlertService(apiClient),
+        onAlertEngineCompleted: () => alertSyncCallbacks++,
+        clock: () => DateTime(2026, 12, 5, 14, 15),
+      );
+
+      // Error handling on initial load
+      failNextJobsStatus = true;
+      await provider.ensureJobsStatusLoaded();
+      expect(provider.hasLoadedJobs, isFalse);
+      expect(provider.jobsError, 'Job registry unreachable.');
+
+      // Retry succeeds
+      await provider.refreshJobsStatus();
+      expect(provider.hasLoadedJobs, isTrue);
+      expect(provider.jobsError, isNull);
+      expect(provider.jobsReport?.activeCount, 1);
+      expect(provider.availableJobNames, ['birthdayJob', 'expiryJob']);
+
+      // Client-side filtering (status, job name, search, clear)
+      provider.setJobStatusFilter('failed');
+      expect(provider.filteredJobLogs.map((l) => l.id), [9]);
+      expect(provider.hasActiveJobFilters, isTrue);
+
+      provider.setJobStatusFilter('ALL');
+      provider.setSelectedJobNameFilter('expiryJob');
+      expect(provider.filteredJobLogs.map((l) => l.id), [10]);
+
+      provider.setSelectedJobNameFilter('ALL');
+      provider.setJobSearchQuery('smtp');
+      expect(provider.filteredJobLogs.map((l) => l.id), [9]);
+
+      provider.clearJobFilters();
+      expect(provider.hasActiveJobFilters, isFalse);
+      expect(provider.filteredJobLogs.length, 2);
+
+      // Manual Expiry Check with concurrency lock preventing overlapping scans & refreshes
+      expiryGate = Completer<http.Response>();
+      final expiryFuture = provider.runManualExpiryCheck();
+      expect(provider.isRunningExpiryCheck, isTrue);
+      expect(provider.isRunningJobAction, isTrue);
+
+      final pathCountBeforeBlockedRefresh = requestedPaths.length;
+      await provider.refreshJobsStatus();
+      expect(requestedPaths.length, pathCountBeforeBlockedRefresh);
+
+      await expectLater(
+        () => provider.runManualLowStockScan(),
+        throwsA(
+          isA<ApiException>()
+              .having((e) => e.code, 'code', 'JOB_ACTION_IN_PROGRESS'),
+        ),
+      );
+
+      expiryGate.complete(
+        http.Response(
+          jsonEncode({
+            'success': true,
+            'data': {
+              'message': 'Expiry check complete.',
+              'stats': {
+                'expired_alerts_created': 2,
+                'warning_alerts_created': 3,
+                'alerts_auto_resolved': 1,
+              },
+            },
+          }),
+          200,
+        ),
+      );
+      final expiryRes = await expiryFuture;
+      expect(expiryRes.expiredAlertsCreated, 2);
+      expect(provider.isRunningExpiryCheck, isFalse);
+      expect(alertSyncCallbacks, 1);
+      expect(
+        provider.lastManualExpiryRun?.desktopSummary,
+        '2 expired · 3 return-window warnings · 1 auto-resolved',
+      );
+
+      // Manual Low-Stock Scan
+      final lowStockRes = await provider.runManualLowStockScan();
+      expect(lowStockRes.medicinesChecked, 142);
+      expect(lowStockRes.alertsCreated, 4);
+      expect(alertSyncCallbacks, 2);
+      expect(provider.lastManualLowStockRun?.medicinesChecked, 142);
+      expect(
+        provider.lastManualLowStockRun?.desktopSummary,
+        '142 medicines checked · 4 alerts created · 2 auto-resolved',
+      );
+      expect(
+        requestedPaths,
+        containsAll([
+          'GET /api/jobs/status',
+          'POST /api/alerts/generate-expiry',
+          'POST /api/alerts/generate-low-stock',
+        ]),
+      );
+
+      // Reset clears all jobs state
+      provider.reset();
+      expect(provider.jobsReport, isNull);
+      expect(provider.hasLoadedJobs, isFalse);
+      expect(provider.lastManualExpiryRun, isNull);
+      expect(provider.lastManualLowStockRun, isNull);
+      expect(provider.hasActiveJobFilters, isFalse);
+
+      // Provider without alertService rejects manual sweeps cleanly
+      final readOnlyProvider = AdminWorkspaceProvider(
+        service: AdminSettingsService(apiClient),
+      );
+      expect(readOnlyProvider.canTriggerManualSweeps, isFalse);
+      await expectLater(
+        () => readOnlyProvider.runManualExpiryCheck(),
+        throwsA(
+          isA<ApiException>()
+              .having((e) => e.code, 'code', 'SERVICE_UNAVAILABLE'),
+        ),
+      );
+    });
+
+    test(
+        'JobsObservabilityReportModel derives latestRunTime and latestRunStatusLabel from one canonical execution across live jobs and unsorted logs',
+        () {
+      // 1. Newer live expiryJob success (08:00) + older failed log (06:00) -> 08:00 & Completed
+      final liveNewerSuccess = JobsObservabilityReportModel(
+        activeCount: 1,
+        anyRunning: false,
+        jobs: [
+          RegisteredJobStatusModel(
+            name: 'expiryJob',
+            isScheduled: true,
+            lastRunTime: DateTime.utc(2026, 12, 5, 8, 0),
+            lastRunStatus: 'success',
+          ),
+        ],
+        recentLogs: [
+          JobExecutionLogModel(
+            id: 10,
+            jobName: 'expiryJob',
+            triggerSource: 'cron',
+            status: 'failed',
+            errorMessage: 'Transient DB failure',
+            startedAt: DateTime.utc(2026, 12, 5, 6, 0),
+            completedAt: DateTime.utc(2026, 12, 5, 6, 0, 1),
+          ),
+        ],
+      );
+      expect(liveNewerSuccess.latestRunTime, DateTime.utc(2026, 12, 5, 8, 0));
+      expect(liveNewerSuccess.latestRunStatusLabel, 'Completed');
+
+      // 2. Newer live birthdayJob failure (08:00, no log written) + older expiryJob success log (06:00) -> 08:00 & Failed
+      final liveNewerFailure = JobsObservabilityReportModel(
+        activeCount: 2,
+        anyRunning: false,
+        jobs: [
+          RegisteredJobStatusModel(
+            name: 'expiryJob',
+            isScheduled: true,
+            lastRunTime: DateTime.utc(2026, 12, 5, 6, 0),
+            lastRunStatus: 'success',
+          ),
+          RegisteredJobStatusModel(
+            name: 'birthdayJob',
+            isScheduled: true,
+            lastRunTime: DateTime.utc(2026, 12, 5, 8, 0),
+            lastRunStatus: 'failed',
+          ),
+        ],
+        recentLogs: [
+          JobExecutionLogModel(
+            id: 11,
+            jobName: 'expiryJob',
+            triggerSource: 'cron',
+            status: 'success',
+            startedAt: DateTime.utc(2026, 12, 5, 6, 0),
+            completedAt: DateTime.utc(2026, 12, 5, 6, 0, 1),
+          ),
+        ],
+      );
+      expect(liveNewerFailure.latestRunTime, DateTime.utc(2026, 12, 5, 8, 0));
+      expect(liveNewerFailure.latestRunStatusLabel, 'Failed');
+
+      // 3. Unsorted recentLogs (ascending) -> selects newest timestamped log for global & per-job lookup
+      final unsortedLogs = JobsObservabilityReportModel(
+        activeCount: 1,
+        anyRunning: false,
+        jobs: const [],
+        recentLogs: [
+          JobExecutionLogModel(
+            id: 1,
+            jobName: 'expiryJob',
+            triggerSource: 'cron',
+            status: 'failed',
+            startedAt: DateTime.utc(2026, 12, 4, 6, 0),
+            completedAt: DateTime.utc(2026, 12, 4, 6, 0, 1),
+          ),
+          JobExecutionLogModel(
+            id: 2,
+            jobName: 'expiryJob',
+            triggerSource: 'cron',
+            status: 'success',
+            startedAt: DateTime.utc(2026, 12, 5, 6, 0),
+            completedAt: DateTime.utc(2026, 12, 5, 6, 0, 1),
+          ),
+        ],
+      );
+      expect(unsortedLogs.latestRunTime, DateTime.utc(2026, 12, 5, 6, 0, 1));
+      expect(unsortedLogs.latestRunStatusLabel, 'Completed');
+      expect(unsortedLogs.latestLogForJob('expiryJob')?.id, 2);
+
+      // 4. Running state retains precedence even when older logs exist
+      final runningReport = JobsObservabilityReportModel(
+        activeCount: 1,
+        anyRunning: true,
+        jobs: [
+          RegisteredJobStatusModel(
+            name: 'expiryJob',
+            isScheduled: true,
+            isRunning: true,
+            lastRunTime: DateTime.utc(2026, 12, 5, 6, 0),
+            lastRunStatus: 'running',
+          ),
+        ],
+        recentLogs: [
+          JobExecutionLogModel(
+            id: 12,
+            jobName: 'expiryJob',
+            triggerSource: 'cron',
+            status: 'failed',
+            startedAt: DateTime.utc(2026, 12, 4, 6, 0),
+          ),
+        ],
+      );
+      expect(runningReport.latestRunStatusLabel, 'Running');
+    });
+
+    test(
+        'AdminWorkspaceProvider clears lastManualExpiryRun when newer server telemetry arrives and releases lock on manual sweep failure',
+        () async {
+      final storage = _InMemoryStorage({
+        AuthProvider.tokenStorageKey: 'admin-jwt-token',
+      });
+      var serverExpiryTimeIso = '2026-12-05T06:00:00.000Z';
+      var failLowStock = false;
+
+      final mockClient = MockClient((request) async {
+        if (request.method == 'GET' && request.url.path == '/api/jobs/status') {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'activeCount': 1,
+                'anyRunning': false,
+                'jobs': {
+                  'expiryJob': {
+                    'isScheduled': true,
+                    'isRunning': false,
+                    'cronExpression': '0 6 * * *',
+                    'timezone': 'Asia/Colombo',
+                    'expiryWindowMonths': 7,
+                    'lastRunTime': serverExpiryTimeIso,
+                    'lastRunStatus': 'success',
+                    'lastRunStats': {
+                      'expired_alerts_created': 0,
+                      'warning_alerts_created': 1,
+                      'alerts_auto_resolved': 0,
+                    },
+                  },
+                },
+                'recentLogs': const [],
+              },
+            }),
+            200,
+          );
+        }
+        if (request.method == 'POST' &&
+            request.url.path == '/api/alerts/generate-expiry') {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'message': 'Expiry check complete.',
+                'stats': {
+                  'expired_alerts_created': 2,
+                  'warning_alerts_created': 3,
+                  'alerts_auto_resolved': 1,
+                },
+              },
+            }),
+            200,
+          );
+        }
+        if (request.method == 'POST' &&
+            request.url.path == '/api/alerts/generate-low-stock') {
+          if (failLowStock) {
+            return http.Response(
+              jsonEncode({
+                'success': false,
+                'error': {
+                  'code': 'INTERNAL_ERROR',
+                  'message': 'Low-stock scan failed on server.',
+                },
+              }),
+              500,
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'message': 'Low-stock check completed.',
+                'stats': {
+                  'medicines_checked': 10,
+                  'low_stock_alerts_created': 1,
+                  'low_stock_alerts_resolved': 0,
+                },
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+
+      final apiClient = ApiClient(
+        httpClient: mockClient,
+        tokenStorage: storage,
+        baseUrlOverride: 'http://127.0.0.1:3000/api',
+      );
+      final provider = AdminWorkspaceProvider(
+        service: AdminSettingsService(apiClient),
+        alertService: AlertService(apiClient),
+        clock: () => DateTime.utc(2026, 12, 5, 10, 0),
+      );
+
+      await provider.runManualExpiryCheck();
+      expect(provider.lastManualExpiryRun, isNotNull);
+
+      // Server now reports a newer scheduled run at 12:00 UTC -> manual snapshot cleared
+      serverExpiryTimeIso = '2026-12-05T12:00:00.000Z';
+      await provider.refreshJobsStatus();
+      expect(provider.lastManualExpiryRun, isNull);
+
+      // Failed manual sweep rethrows and releases concurrency lock
+      failLowStock = true;
+      await expectLater(
+        () => provider.runManualLowStockScan(),
+        throwsA(
+          isA<ApiException>()
+              .having((e) => e.message, 'message', 'Low-stock scan failed on server.'),
+        ),
+      );
+      expect(provider.isRunningLowStockScan, isFalse);
+      expect(provider.isRunningJobAction, isFalse);
     });
   });
 }

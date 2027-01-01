@@ -230,6 +230,35 @@ class ExpiryCheckResult {
   }
 }
 
+/// Execution stats returned by `POST /api/alerts/generate-low-stock`.
+class LowStockScanResult {
+  final String message;
+  final int medicinesChecked;
+  final int alertsCreated;
+  final int alertsResolved;
+
+  const LowStockScanResult({
+    required this.message,
+    required this.medicinesChecked,
+    required this.alertsCreated,
+    required this.alertsResolved,
+  });
+
+  int get totalChanges => alertsCreated + alertsResolved;
+
+  factory LowStockScanResult.fromJson(Map<String, dynamic> data) {
+    final stats = data['stats'] as Map<String, dynamic>? ?? const {};
+    return LowStockScanResult(
+      message: (data['message'] as String? ??
+              'Low-stock alert engine executed successfully.')
+          .trim(),
+      medicinesChecked: _parseInt(stats['medicines_checked']),
+      alertsCreated: _parseInt(stats['low_stock_alerts_created']),
+      alertsResolved: _parseInt(stats['low_stock_alerts_resolved']),
+    );
+  }
+}
+
 int _parseInt(dynamic value, {int fallback = 0}) {
   if (value == null) return fallback;
   if (value is int) return value;

@@ -12,6 +12,7 @@ import 'package:medixmart_app/providers/dashboard_provider.dart';
 import 'package:medixmart_app/providers/pos_provider.dart';
 import 'package:medixmart_app/services/alert_service.dart';
 import 'package:medixmart_app/services/api_client.dart';
+import 'package:medixmart_app/services/customer_service.dart';
 import 'package:medixmart_app/services/medicine_service.dart';
 import 'package:medixmart_app/services/sale_service.dart';
 import 'package:medixmart_app/utils/formatters.dart';
@@ -205,6 +206,22 @@ class _FakeAlertService extends AlertService {
       items: const [],
       pagination: PaginationMeta.empty(limit: limit),
     );
+  }
+}
+
+class _FakeCustomerService extends CustomerService {
+  _FakeCustomerService() : super(ApiClient());
+
+  int outstandingCreditCalls = 0;
+  Future<CreditReport> Function(String search)? onOutstandingCredit;
+
+  @override
+  Future<CreditReport> outstandingCredit({String search = ''}) async {
+    outstandingCreditCalls++;
+    if (onOutstandingCredit != null) {
+      return onOutstandingCredit!(search);
+    }
+    return const CreditReport([], 0.0);
   }
 }
 
@@ -1405,6 +1422,148 @@ void main() {
       final kpis = provider.buildLiveKpiCards();
       expect(kpis[0].subtitle, '500+ bills completed today');
       expect(kpis[3].subtitle, '1 unsettled credit bill');
+    });
+
+    test(
+        'loads live customer credit ledger, skips redundant unpaid/partial sales queries, and formats 0/1/N debtor subtitles',
+        () async {
+      var report = const CreditReport(
+        [
+          CreditCustomer(1, 'Kamal Perera', '0771111111', 12500.0, null),
+          CreditCustomer(2, 'Nimal Silva', '0772222222', 6900.0, null),
+        ],
+        19400.0,
+      );
+      final saleService = _FakeSaleService()
+        ..onFetchSales = (call) async => PaginatedResponse<SaleSummaryModel>(
+              items: [
+                _makeSale(
+                  id: 1,
+                  totalAmount: 4200,
+                  createdAt: fixedNow,
+                ),
+              ],
+              pagination: PaginationMeta.empty(limit: call.limit),
+            );
+      final customerService = _FakeCustomerService()
+        ..onOutstandingCredit = (_) async => report;
+
+      final provider = DashboardProvider(
+        saleService: saleService,
+        medicineService: _FakeMedicineService(),
+        customerService: customerService,
+        clock: () => fixedNow,
+        autoRefreshInterval: null,
+      );
+      addTearDown(provider.dispose);
+
+      expect(provider.isLiveMode, isTrue);
+      expect(provider.usesCustomerCreditLedger, isTrue);
+      expect(provider.buildLiveKpiCards()[3].value, '—');
+      expect(
+        provider.buildLiveKpiCards()[3].subtitle,
+        'Loading customer credit...',
+      );
+
+      await provider.refresh();
+
+      // Only the 7-day sales call is issued (no unpaid/partial sales scans)
+      expect(saleService.fetchCalls.length, 1);
+      expect(saleService.fetchCalls.single.paymentStatus, isNull);
+      expect(customerService.outstandingCreditCalls, 1);
+      expect(provider.hasLoadedCredit, isTrue);
+      expect(provider.creditError, isNull);
+      expect(provider.creditReport?.total, 19400.0);
+
+      final kpis2 = provider.buildLiveKpiCards();
+      expect(kpis2[3].value, 'Rs. 19,400.00');
+      expect(kpis2[3].subtitle, '2 customers with balance due');
+
+      // Single debtor
+      report = const CreditReport(
+        [CreditCustomer(1, 'Kamal Perera', '0771111111', 2500.0, null)],
+        2500.0,
+      );
+      await provider.refresh();
+      final kpis1 = provider.buildLiveKpiCards();
+      expect(kpis1[3].value, 'Rs. 2,500.00');
+      expect(kpis1[3].subtitle, '1 customer with balance due');
+
+      // Zero debtors
+      report = const CreditReport([], 0.0);
+      await provider.refresh();
+      final kpis0 = provider.buildLiveKpiCards();
+      expect(kpis0[3].value, 'Rs. 0.00');
+      expect(kpis0[3].subtitle, 'No customers with balance due');
+    });
+
+    test(
+        'isolates customer credit failure independently from sales/watchlist and ignores stale responses after reset',
+        () async {
+      var failCredit = true;
+      final saleService = _FakeSaleService()
+        ..onFetchSales = (call) async => PaginatedResponse<SaleSummaryModel>(
+              items: [_makeSale(id: 1, totalAmount: 1500, createdAt: fixedNow)],
+              pagination: PaginationMeta.empty(limit: call.limit),
+            );
+      final customerService = _FakeCustomerService()
+        ..onOutstandingCredit = (_) async {
+          if (failCredit) {
+            throw const ApiException(
+              code: 'CREDIT_UNAVAILABLE',
+              message: 'Customer credit endpoint offline.',
+              statusCode: 503,
+            );
+          }
+          return const CreditReport(
+            [CreditCustomer(5, 'Saman', '0773333333', 800.0, null)],
+            800.0,
+          );
+        };
+
+      final provider = DashboardProvider(
+        saleService: saleService,
+        medicineService: _FakeMedicineService(),
+        customerService: customerService,
+        clock: () => fixedNow,
+        autoRefreshInterval: null,
+      );
+      addTearDown(provider.dispose);
+
+      await provider.refresh();
+      expect(provider.hasLoadedSales, isTrue);
+      expect(provider.salesError, isNull);
+      expect(provider.hasLoadedCredit, isFalse);
+      expect(provider.creditReport, isNull);
+      expect(provider.creditError, 'Customer credit endpoint offline.');
+      expect(provider.buildLiveKpiCards()[3].value, '—');
+      expect(provider.buildLiveKpiCards()[3].subtitle, 'Unable to load credit');
+
+      // Retry succeeds and clears error
+      failCredit = false;
+      await provider.refresh();
+      expect(provider.hasLoadedCredit, isTrue);
+      expect(provider.creditError, isNull);
+      expect(provider.buildLiveKpiCards()[3].value, 'Rs. 800.00');
+
+      // Stale in-flight credit fetch ignored after reset
+      final staleGate = Completer<CreditReport>();
+      customerService.onOutstandingCredit = (_) => staleGate.future;
+      final pending = provider.refresh();
+      provider.reset();
+      expect(provider.hasLoadedCredit, isFalse);
+      expect(provider.creditReport, isNull);
+      expect(provider.creditError, isNull);
+
+      staleGate.complete(
+        const CreditReport(
+          [CreditCustomer(99, 'Stale', '0770000000', 99999.0, null)],
+          99999.0,
+        ),
+      );
+      await pending;
+      expect(provider.hasLoadedCredit, isFalse);
+      expect(provider.creditReport, isNull);
     });
   });
 

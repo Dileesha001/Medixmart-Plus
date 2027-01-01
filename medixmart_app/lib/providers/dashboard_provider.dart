@@ -6,6 +6,7 @@ import '../models/dashboard_models.dart';
 import '../models/medicine_model.dart';
 import '../models/sale_model.dart';
 import '../services/alert_service.dart';
+import '../services/customer_service.dart';
 import '../services/medicine_service.dart';
 import '../services/sale_service.dart';
 import '../utils/formatters.dart';
@@ -85,6 +86,7 @@ class DashboardProvider extends ChangeNotifier {
   final SaleService? _saleService;
   final MedicineService? _medicineService;
   final AlertService? _alertService;
+  final CustomerService? _customerService;
   final DateTime Function() _clock;
   final Duration? autoRefreshInterval;
 
@@ -116,6 +118,10 @@ class DashboardProvider extends ChangeNotifier {
   List<AlertModel> _activeAlertSnapshot = const [];
   bool _hasLoadedAlertSnapshot = false;
 
+  CreditReport? _creditReport;
+  String? _creditError;
+  bool _hasLoadedCredit = false;
+
   bool _isLoading = false;
   bool _isRefreshing = false;
   DateTime? _lastUpdatedAt;
@@ -132,16 +138,23 @@ class DashboardProvider extends ChangeNotifier {
     SaleService? saleService,
     MedicineService? medicineService,
     AlertService? alertService,
+    CustomerService? customerService,
     DateTime Function()? clock,
     this.autoRefreshInterval = const Duration(seconds: 60),
   })  : _saleService = saleService,
         _medicineService = medicineService,
         _alertService = alertService,
+        _customerService = customerService,
         _clock = clock ?? DateTime.now;
 
   // --- Mode & Navigation getters ---
 
-  bool get isLiveMode => _saleService != null || _medicineService != null;
+  bool get isLiveMode =>
+      _saleService != null ||
+      _medicineService != null ||
+      _customerService != null;
+  bool get usesCustomerCreditLedger => _customerService != null;
+  CustomerService? get customerService => _customerService;
   DateTime get currentDate => _clock();
   String get formattedCurrentDate => isLiveMode
       ? MmFormatters.weekdayDayMonthYear(currentDate)
@@ -161,16 +174,24 @@ class DashboardProvider extends ChangeNotifier {
   // --- Live state getters ---
 
   bool get isInitialLoading =>
-      isLiveMode && _isLoading && !_hasLoadedSales && !_hasLoadedWatchlist;
+      isLiveMode &&
+      _isLoading &&
+      !_hasLoadedSales &&
+      !_hasLoadedWatchlist &&
+      !_hasLoadedCredit;
   bool get isLoading => _isLoading;
   bool get isRefreshing => _isRefreshing;
   bool get isBusy => _isLoading || _isRefreshing;
 
   bool get hasLoadedSales => _hasLoadedSales;
   bool get hasLoadedWatchlist => _hasLoadedWatchlist;
+  bool get hasLoadedCredit => _hasLoadedCredit;
 
   DashboardSalesAnalytics? get salesAnalytics => _salesAnalytics;
   String? get salesError => _salesError;
+
+  CreditReport? get creditReport => _creditReport;
+  String? get creditError => _creditError;
 
   List<MedicineModel> get watchlistMedicines => _watchlistMedicines;
   String? get watchlistError => _watchlistError;
@@ -212,8 +233,10 @@ class DashboardProvider extends ChangeNotifier {
   bool get _hasAttemptedInitialLoad =>
       _hasLoadedSales ||
       _hasLoadedWatchlist ||
+      _hasLoadedCredit ||
       _salesError != null ||
-      _watchlistError != null;
+      _watchlistError != null ||
+      _creditError != null;
 
   List<InventoryWatchlistItemData> get filteredWatchlistItems {
     if (isLiveMode) {
@@ -284,8 +307,10 @@ class DashboardProvider extends ChangeNotifier {
 
     final epoch = _resetEpoch;
     final seq = ++_requestSeq;
-    final showInitialLoader =
-        !silent && !_hasLoadedSales && !_hasLoadedWatchlist;
+    final showInitialLoader = !silent &&
+        !_hasLoadedSales &&
+        !_hasLoadedWatchlist &&
+        !_hasLoadedCredit;
 
     _isDirty = false;
     if (showInitialLoader) {
@@ -298,6 +323,9 @@ class DashboardProvider extends ChangeNotifier {
     }
     if (_medicineService != null) {
       _watchlistError = null;
+    }
+    if (_customerService != null) {
+      _creditError = null;
     }
     _safeNotify();
 
@@ -312,45 +340,59 @@ class DashboardProvider extends ChangeNotifier {
           final todayEnd =
               DateTime(now.year, now.month, now.day, 23, 59, 59, 999);
 
-          final results = await Future.wait<_PaginatedSalesResult>([
-            _fetchPaginatedSales(
+          final _PaginatedSalesResult sevenDayResult;
+          final List<SaleSummaryModel> unsettledSales;
+          final bool isCreditTruncated;
+
+          if (_customerService != null) {
+            sevenDayResult = await _fetchPaginatedSales(
               epoch: epoch,
               seq: seq,
               dateFrom: windowStart,
               dateTo: todayEnd,
-            ),
-            _fetchPaginatedSales(
-              epoch: epoch,
-              seq: seq,
-              paymentStatus: SalePaymentStatus.unpaid,
-            ),
-            _fetchPaginatedSales(
-              epoch: epoch,
-              seq: seq,
-              paymentStatus: SalePaymentStatus.partial,
-            ),
-          ]);
+            );
+            unsettledSales = const [];
+            isCreditTruncated = false;
+          } else {
+            final results = await Future.wait<_PaginatedSalesResult>([
+              _fetchPaginatedSales(
+                epoch: epoch,
+                seq: seq,
+                dateFrom: windowStart,
+                dateTo: todayEnd,
+              ),
+              _fetchPaginatedSales(
+                epoch: epoch,
+                seq: seq,
+                paymentStatus: SalePaymentStatus.unpaid,
+              ),
+              _fetchPaginatedSales(
+                epoch: epoch,
+                seq: seq,
+                paymentStatus: SalePaymentStatus.partial,
+              ),
+            ]);
+            sevenDayResult = results[0];
+            final unpaidResult = results[1];
+            final partialResult = results[2];
+            unsettledSales = <SaleSummaryModel>[
+              ...unpaidResult.items
+                  .where((s) => s.paymentStatus == SalePaymentStatus.unpaid),
+              ...partialResult.items
+                  .where((s) => s.paymentStatus == SalePaymentStatus.partial),
+            ];
+            isCreditTruncated =
+                unpaidResult.isTruncated || partialResult.isTruncated;
+          }
 
           if (epoch != _resetEpoch || seq != _requestSeq || _isDisposed) return;
-
-          final sevenDayResult = results[0];
-          final unpaidResult = results[1];
-          final partialResult = results[2];
-
-          final unsettledSales = <SaleSummaryModel>[
-            ...unpaidResult.items
-                .where((s) => s.paymentStatus == SalePaymentStatus.unpaid),
-            ...partialResult.items
-                .where((s) => s.paymentStatus == SalePaymentStatus.partial),
-          ];
 
           _salesAnalytics = buildSalesAnalytics(
             sevenDaySales: sevenDayResult.items,
             unsettledCreditSales: unsettledSales,
             now: now,
             isSalesTruncated: sevenDayResult.isTruncated,
-            isCreditTruncated:
-                unpaidResult.isTruncated || partialResult.isTruncated,
+            isCreditTruncated: isCreditTruncated,
           );
           _hasLoadedSales = true;
           _salesError = null;
@@ -362,6 +404,27 @@ class DashboardProvider extends ChangeNotifier {
           if (epoch != _resetEpoch || seq != _requestSeq || _isDisposed) return;
           _salesError =
               'Unable to load sales metrics. Verify server connection and retry.';
+        }
+      }());
+    }
+
+    if (_customerService != null) {
+      tasks.add(() async {
+        try {
+          final report = await _customerService.outstandingCredit();
+          if (epoch != _resetEpoch || seq != _requestSeq || _isDisposed) return;
+
+          _creditReport = report;
+          _hasLoadedCredit = true;
+          _creditError = null;
+          anySectionSucceeded = true;
+        } on ApiException catch (e) {
+          if (epoch != _resetEpoch || seq != _requestSeq || _isDisposed) return;
+          _creditError = e.message;
+        } catch (_) {
+          if (epoch != _resetEpoch || seq != _requestSeq || _isDisposed) return;
+          _creditError =
+              'Unable to load customer credit. Verify server connection and retry.';
         }
       }());
     }
@@ -672,7 +735,25 @@ class DashboardProvider extends ChangeNotifier {
 
     final String creditValue;
     final String creditSubtitle;
-    if (analytics != null) {
+    if (usesCustomerCreditLedger) {
+      final report = _creditReport;
+      if (report != null) {
+        creditValue = MmFormatters.currencyLkr(report.total);
+        final count = report.customers.length;
+        if (count == 0) {
+          creditSubtitle = 'No customers with balance due';
+        } else if (count == 1) {
+          creditSubtitle = '1 customer with balance due';
+        } else {
+          creditSubtitle = '$count customers with balance due';
+        }
+      } else {
+        creditValue = '—';
+        creditSubtitle = _creditError != null
+            ? 'Unable to load credit'
+            : 'Loading customer credit...';
+      }
+    } else if (analytics != null) {
       creditValue = MmFormatters.currencyLkr(analytics.outstandingCreditTotal);
       final count = analytics.unsettledCreditBillCount;
       if (count == 0) {
@@ -898,6 +979,9 @@ class DashboardProvider extends ChangeNotifier {
         _hasLoadedWatchlist ||
         _activeAlertSnapshot.isNotEmpty ||
         _hasLoadedAlertSnapshot ||
+        _creditReport != null ||
+        _creditError != null ||
+        _hasLoadedCredit ||
         _isLoading ||
         _isRefreshing ||
         _lastUpdatedAt != null ||
@@ -913,6 +997,9 @@ class DashboardProvider extends ChangeNotifier {
     _hasLoadedWatchlist = false;
     _activeAlertSnapshot = const [];
     _hasLoadedAlertSnapshot = false;
+    _creditReport = null;
+    _creditError = null;
+    _hasLoadedCredit = false;
     _isLoading = false;
     _isRefreshing = false;
     _lastUpdatedAt = null;

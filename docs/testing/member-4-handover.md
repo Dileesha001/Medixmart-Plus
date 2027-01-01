@@ -12,9 +12,13 @@ flutter test test/unit/receipt_pdf_test.dart test/unit/pos_provider_test.dart te
 
 Follow the import runbook for the isolated PostgreSQL tests. A default run skips the database checks. Keep the disposable schema test away from live stock.
 
+For the authenticated customer, checkout and repayment API test, follow the [repayment verification guide](member-4-credit-repayment.md). Its local results cover backend behavior. Keep the manual device checks below open until completed.
+
 ## Staging and installed releases
 
-- [ ] With Member 3, preview and apply example.csv on clean staging. Verify two batches and 30 units. Prepare the [test customer](../user-guide/checkout-and-receipts.md#prepare-the-test-customer) and record its returned ID. Run the three staff exercises. Confirm 9 units, 100.00 customer debt and no invoice from the refused sale. Re-import and verify two skips and unchanged balances.
+The [local opening stock and checkout rehearsal](member-4-staging-rehearsal.md) records the CLI and API results on PostgreSQL 18.6. The deployment target is [PostgreSQL 17](../../README.md).
+
+- [ ] With Member 3, repeat the sample CSV rehearsal on a clean, migrated PostgreSQL 17 staging database. Run `SHOW server_version;` against the database used by the importer and backend before the run. Verify the server reports 17.x and record the full version and observed results in the evidence log. Preview and apply example.csv on that database. Verify two batches and 30 units. Prepare the [test customer](../user-guide/checkout-and-receipts.md#prepare-the-test-customer) and record its returned ID. Run the three staff exercises. Confirm 9 units, 100.00 customer debt and no invoice from the refused sale. Re-import and verify two skips and unchanged balances.
 - [ ] Once the receiving API is available, receive a fresh TRAIN-C batch of 6 at 20.00 for the same medicine, expiring after 2099-01-01 (TRAIN-B). Search again for 15 units. Sell 10 for cash. Verify 9 from B, 1 from C, 5 left and a 200.00 receipt. Reopen the first invoice and verify its original A/B lines.
 - [ ] With Member 6, repeat on installed Windows and Android releases using separate fresh fixtures. Check small screens, large text, connection loss and history after relaunch. Record failures and retest each fix.
 - [ ] With authorized staff, print on the pharmacy printer. Record model, driver and paper width. Check long names, multi-page totals, invoice ID, pharmacy identity, paid amount and credit. Cancel once and reprint from History. Confirm no extra sale.

@@ -399,6 +399,66 @@ class _FakeAdminSettingsService extends AdminSettingsService {
       ),
     ];
   }
+
+  @override
+  Future<JobsObservabilityReportModel> fetchJobsStatus() async {
+    return JobsObservabilityReportModel(
+      activeCount: 2,
+      anyRunning: false,
+      jobs: [
+        RegisteredJobStatusModel(
+          name: 'expiryJob',
+          isScheduled: true,
+          isRunning: false,
+          cronExpression: '0 6 * * *',
+          timezone: 'Asia/Colombo',
+          expiryWindowMonths: 7,
+          lastRunTime: DateTime(2026, 12, 5, 6, 0),
+          lastRunStatus: 'success',
+          lastRunStats: const {
+            'expired_alerts_created': 1,
+            'warning_alerts_created': 4,
+            'alerts_auto_resolved': 2,
+          },
+        ),
+        RegisteredJobStatusModel(
+          name: 'birthdayJob',
+          isScheduled: true,
+          isRunning: false,
+          cronExpression: '0 8 * * *',
+          timezone: 'Asia/Colombo',
+          lastRunTime: DateTime(2026, 12, 5, 8, 0),
+          lastRunStatus: 'success',
+        ),
+      ],
+      recentLogs: [
+        JobExecutionLogModel(
+          id: 21,
+          jobName: 'expiryJob',
+          triggerSource: 'cron',
+          status: 'success',
+          summary: const {
+            'expired_alerts_created': 1,
+            'warning_alerts_created': 4,
+            'alerts_auto_resolved': 2,
+          },
+          durationMs: 124,
+          startedAt: DateTime(2026, 12, 5, 6, 0),
+          completedAt: DateTime(2026, 12, 5, 6, 0, 0, 124),
+        ),
+        JobExecutionLogModel(
+          id: 20,
+          jobName: 'expiryJob',
+          triggerSource: 'startup_catchup',
+          status: 'failed',
+          errorMessage: 'Connection terminated unexpectedly while querying batches',
+          durationMs: 410,
+          startedAt: DateTime(2026, 12, 4, 8, 12),
+          completedAt: DateTime(2026, 12, 4, 8, 12, 0, 410),
+        ),
+      ],
+    );
+  }
 }
 
 Future<AuthProvider> _createAuthenticatedAdminAuth() async {
@@ -524,7 +584,10 @@ void main() {
         final suppliers = SupplierProvider(service: supService);
         final alerts = AlertProvider(service: alertService);
         final staff = StaffUserProvider(service: staffService);
-        final adminWs = AdminWorkspaceProvider(service: adminService);
+        final adminWs = AdminWorkspaceProvider(
+          service: adminService,
+          alertService: alertService,
+        );
         final serverConfig = ServerConfigProvider(
           storage: _MemoryTokenStorage(),
           service: adminService,
@@ -596,7 +659,7 @@ void main() {
           reason: 'AlertsScreen overflowed on ${c.label}',
         );
 
-        // 5. Administration: Staff, Settings, Audit Logs
+        // 5. Administration: Staff, Settings, Audit Logs, Scheduled Jobs
         dashboard.selectNavItem('administration');
         await tester.pumpAndSettle();
         expect(
@@ -619,6 +682,14 @@ void main() {
           tester.takeException(),
           isNull,
           reason: 'AuditLogsView overflowed on ${c.label}',
+        );
+
+        adminWs.setActiveTab(AdminWorkspaceTab.scheduledJobs);
+        await tester.pumpAndSettle();
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'ScheduledJobsView overflowed on ${c.label}',
         );
 
         // 6. POS Checkout & History

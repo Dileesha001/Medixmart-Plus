@@ -426,5 +426,248 @@ void main() {
       expect(provider.typeFilter, isNull);
       expect(provider.showResolved, isFalse);
     });
+
+    test(
+        'syncAfterAlertMutation refreshes loaded Alerts Center list for created and resolved alerts while preserving filters, clamping pagination, and recovering from failed background refresh',
+        () async {
+      var phase = 'initial_empty';
+      var failListRefresh = false;
+
+      final service = _FakeAlertService()
+        ..onFetchSummary = () async {
+          switch (phase) {
+            case 'created_one':
+              return const AlertSummary(
+                totalActive: 1,
+                dangerCount: 0,
+                warningCount: 1,
+                infoCount: 0,
+                expiredCount: 0,
+                expiringSoonCount: 0,
+                lowStockCount: 1,
+              );
+            case 'resolved_back_to_page1':
+              return const AlertSummary(
+                totalActive: 1,
+                dangerCount: 0,
+                warningCount: 1,
+                infoCount: 0,
+                expiredCount: 0,
+                expiringSoonCount: 0,
+                lowStockCount: 1,
+              );
+            default:
+              return const AlertSummary.empty();
+          }
+        }
+        ..onFetchAlerts = (req) async {
+          if (req.limit == AlertProvider.dashboardPreviewLimit) {
+            if (phase == 'created_one' || phase == 'resolved_back_to_page1') {
+              return const PaginatedResponse(
+                items: [
+                  AlertModel(
+                    id: 101,
+                    alertType: AlertType.lowStock,
+                    rawAlertType: 'low_stock',
+                    severity: AlertSeverity.warning,
+                    title: 'Paracetamol Low Stock',
+                    message: 'Below reorder threshold',
+                  ),
+                ],
+                pagination: PaginationMeta(
+                  page: 1,
+                  limit: 3,
+                  totalRecords: 1,
+                  totalPages: 1,
+                  hasNextPage: false,
+                  hasPrevPage: false,
+                ),
+              );
+            }
+            return const PaginatedResponse(
+              items: [],
+              pagination: PaginationMeta.empty(limit: 3),
+            );
+          }
+
+          if (failListRefresh) {
+            throw const ApiException(
+              code: 'NETWORK_ERROR',
+              message: 'Temporary outage',
+              statusCode: 503,
+            );
+          }
+
+          if (phase == 'initial_empty') {
+            return const PaginatedResponse(
+              items: [],
+              pagination: PaginationMeta.empty(limit: 20),
+            );
+          }
+
+          if (phase == 'created_one') {
+            return const PaginatedResponse(
+              items: [
+                AlertModel(
+                  id: 101,
+                  alertType: AlertType.lowStock,
+                  rawAlertType: 'low_stock',
+                  severity: AlertSeverity.warning,
+                  title: 'Paracetamol Low Stock',
+                  message: 'Below reorder threshold',
+                ),
+              ],
+              pagination: PaginationMeta(
+                page: 1,
+                limit: 20,
+                totalRecords: 1,
+                totalPages: 1,
+                hasNextPage: false,
+                hasPrevPage: false,
+              ),
+            );
+          }
+
+          if (phase == 'two_pages') {
+            return PaginatedResponse(
+              items: [
+                AlertModel(
+                  id: req.page == 2 ? 202 : 101,
+                  alertType: AlertType.lowStock,
+                  rawAlertType: 'low_stock',
+                  severity: AlertSeverity.warning,
+                  title: req.page == 2 ? 'Page 2 Alert' : 'Page 1 Alert',
+                  message: 'Stock low',
+                ),
+              ],
+              pagination: PaginationMeta(
+                page: req.page,
+                limit: 20,
+                totalRecords: 21,
+                totalPages: 2,
+                hasNextPage: req.page == 1,
+                hasPrevPage: req.page == 2,
+              ),
+            );
+          }
+
+          // phase == 'resolved_back_to_page1': page 2 is now out of range
+          if (req.page > 1) {
+            return const PaginatedResponse(
+              items: [],
+              pagination: PaginationMeta(
+                page: 2,
+                limit: 20,
+                totalRecords: 1,
+                totalPages: 1,
+                hasNextPage: false,
+                hasPrevPage: true,
+              ),
+            );
+          }
+          return const PaginatedResponse(
+            items: [
+              AlertModel(
+                id: 101,
+                alertType: AlertType.lowStock,
+                rawAlertType: 'low_stock',
+                severity: AlertSeverity.warning,
+                title: 'Remaining Page 1 Alert',
+                message: 'Stock low',
+              ),
+            ],
+            pagination: PaginationMeta(
+              page: 1,
+              limit: 20,
+              totalRecords: 1,
+              totalPages: 1,
+              hasNextPage: false,
+              hasPrevPage: false,
+            ),
+          );
+        };
+
+      final provider = AlertProvider(service: service);
+
+      // 1. User opens Alerts Center with a filter applied (initially 0 items)
+      await provider.ensureLoaded();
+      await provider.setTypeFilter(AlertType.lowStock);
+      expect(provider.hasLoadedOnce, isTrue);
+      expect(provider.alerts, isEmpty);
+
+      // 2. Manual sweep in Administration creates 1 low-stock alert
+      phase = 'created_one';
+      await provider.syncAfterAlertMutation();
+      expect(provider.dashboardPreviewAlerts, hasLength(1));
+      expect(provider.alerts, hasLength(1));
+      expect(provider.alerts.single.title, 'Paracetamol Low Stock');
+      expect(provider.typeFilter, AlertType.lowStock);
+
+      // Verify returning to Alerts Center sees the new alert cleanly
+      await provider.ensureLoaded();
+      expect(provider.alerts.single.id, 101);
+
+      // 3. User navigates to page 2, then a sweep auto-resolves alerts shrinking to 1 page
+      phase = 'two_pages';
+      await provider.refresh();
+      await provider.goToPage(2);
+      expect(provider.currentPage, 2);
+
+      phase = 'resolved_back_to_page1';
+      await provider.syncAfterAlertMutation();
+      expect(provider.currentPage, 1);
+      expect(provider.alerts.single.title, 'Remaining Page 1 Alert');
+      expect(provider.typeFilter, AlertType.lowStock);
+
+      // 4. If background sync fails, it does not throw and returning via ensureLoaded retries
+      failListRefresh = true;
+      await provider.syncAfterAlertMutation();
+      expect(provider.errorMessage, 'Temporary outage');
+
+      failListRefresh = false;
+      phase = 'created_one';
+      await provider.ensureLoaded();
+      expect(provider.errorMessage, isNull);
+      expect(provider.alerts.single.title, 'Paracetamol Low Stock');
+    });
+
+    test(
+        'syncAfterAlertMutation supersedes an in-flight dashboard preview fetch instead of dropping it',
+        () async {
+      final firstPreviewGate = Completer<AlertSummary>();
+      var summaryCalls = 0;
+
+      final service = _FakeAlertService()
+        ..onFetchSummary = () {
+          summaryCalls++;
+          if (summaryCalls == 1) {
+            return firstPreviewGate.future;
+          }
+          return Future.value(
+            const AlertSummary(
+              totalActive: 5,
+              dangerCount: 2,
+              warningCount: 3,
+              infoCount: 0,
+              expiredCount: 2,
+              expiringSoonCount: 1,
+              lowStockCount: 2,
+            ),
+          );
+        };
+
+      final provider = AlertProvider(service: service);
+      final staleLoad = provider.ensureDashboardLoaded();
+      expect(provider.isDashboardLoading, isTrue);
+
+      // Sweep completes while first dashboard preview is still in flight
+      await provider.syncAfterAlertMutation();
+      expect(provider.summary?.totalActive, 5);
+
+      // Earlier preview resolves later and must be ignored
+      firstPreviewGate.complete(const AlertSummary.empty());
+      await staleLoad;
+      expect(provider.summary?.totalActive, 5);
+    });
   });
 }

@@ -4,9 +4,9 @@ import 'package:medixmart_app/utils/keyboard_shortcuts.dart';
 
 void main() {
   group('MmShortcutCatalog', () {
-    test('exposes 17 shortcuts for Admin across 4 categorized groups', () {
+    test('exposes 18 shortcuts for Admin across 4 categorized groups', () {
       final adminAll = MmShortcutCatalog.visibleForRole(isAdmin: true);
-      expect(adminAll.length, 17);
+      expect(adminAll.length, 18);
 
       expect(
         MmShortcutCatalog.byCategory(
@@ -27,7 +27,7 @@ void main() {
           MmShortcutCategory.workspaceNavigation,
           isAdmin: true,
         ).length,
-        7,
+        8,
       );
       expect(
         MmShortcutCatalog.byCategory(
@@ -37,28 +37,35 @@ void main() {
         2,
       );
 
+      final customersShortcut =
+          adminAll.firstWhere((s) => s.id == 'nav_customers');
+      expect(customersShortcut.action, 'Customers');
+      expect(customersShortcut.keyComboLabel, 'Alt+7');
+      expect(customersShortcut.adminOnly, isFalse);
+
       final adminShortcut = adminAll.firstWhere((s) => s.id == 'nav_admin');
       expect(adminShortcut.action, 'Admin');
-      expect(adminShortcut.keyComboLabel, 'Alt+7');
+      expect(adminShortcut.keyComboLabel, 'Alt+8');
       expect(adminShortcut.adminOnly, isTrue);
     });
 
-    test('hides Admin-only Alt+7 shortcut for Pharmacist sessions (16 total)',
+    test('hides Admin-only Alt+8 shortcut for Pharmacist sessions (17 total)',
         () {
       final pharmacistAll = MmShortcutCatalog.visibleForRole(isAdmin: false);
-      expect(pharmacistAll.length, 16);
+      expect(pharmacistAll.length, 17);
+      expect(pharmacistAll.any((s) => s.id == 'nav_customers'), isTrue);
       expect(pharmacistAll.any((s) => s.id == 'nav_admin'), isFalse);
       expect(
         MmShortcutCatalog.byCategory(
           MmShortcutCategory.workspaceNavigation,
           isAdmin: false,
         ).length,
-        6,
+        7,
       );
     });
 
     test('filters accurately by action text, key combo, and keywords', () {
-      // Matches Figma 155:219 Pharmacist View ("search" -> 3 of 16 matches)
+      // Matches Pharmacist View ("search" -> 3 of 17 matches)
       final searchMatches = MmShortcutCatalog.filter('search', isAdmin: false);
       expect(searchMatches.length, 3);
       expect(
@@ -71,12 +78,16 @@ void main() {
       expect(alt2.length, 1);
       expect(alt2.single.id, 'nav_checkout');
 
+      final alt7Pharmacist = MmShortcutCatalog.filter('Alt+7', isAdmin: false);
+      expect(alt7Pharmacist.length, 1);
+      expect(alt7Pharmacist.single.id, 'nav_customers');
+
       // Pharmacist cannot discover hidden Admin shortcut via search
-      final adminSearch = MmShortcutCatalog.filter('Alt+7', isAdmin: false);
+      final adminSearch = MmShortcutCatalog.filter('Alt+8', isAdmin: false);
       expect(adminSearch, isEmpty);
 
       final adminSearchAsAdmin =
-          MmShortcutCatalog.filter('Alt+7', isAdmin: true);
+          MmShortcutCatalog.filter('Alt+8', isAdmin: true);
       expect(adminSearchAsAdmin.length, 1);
       expect(adminSearchAsAdmin.single.id, 'nav_admin');
     });

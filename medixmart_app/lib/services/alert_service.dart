@@ -63,4 +63,14 @@ class AlertService {
     final data = body['data'] as Map<String, dynamic>? ?? const {};
     return ExpiryCheckResult.fromJson(data);
   }
+
+  /// `POST /api/alerts/generate-low-stock` (Admin only)
+  Future<LowStockScanResult> runLowStockScan() async {
+    final body = await _apiClient.post(
+      '/alerts/generate-low-stock',
+      body: const <String, dynamic>{},
+    );
+    final data = body['data'] as Map<String, dynamic>? ?? const {};
+    return LowStockScanResult.fromJson(data);
+  }
 }

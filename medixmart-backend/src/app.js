@@ -15,6 +15,8 @@ const supplierRoutes = require('./routes/supplier.routes');
 const batchRoutes = require('./routes/batch.routes');
 const alertRoutes = require('./routes/alert.routes');
 const saleRoutes = require('./routes/sale.routes');
+const reportRoutes = require('./routes/report.routes');
+const customerRoutes = require('./routes/customer.routes');
 const jobRoutes = require('./routes/job.routes');
 const adminRoutes = require('./routes/admin.routes');
 const devOnly = require('./middleware/devOnly');
@@ -138,6 +140,8 @@ app.use('/api/suppliers', supplierRoutes);
 app.use('/api/batches', batchRoutes);
 app.use('/api/alerts', alertRoutes);
 app.use('/api/sales', saleRoutes);
+app.use('/api/reports', reportRoutes);
+app.use('/api/customers', customerRoutes);
 app.use('/api/jobs', jobRoutes);
 app.use('/api/admin', adminRoutes);
 

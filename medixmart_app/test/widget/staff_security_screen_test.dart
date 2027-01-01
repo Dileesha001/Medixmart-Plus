@@ -277,6 +277,47 @@ class _FakeAdminSettingsService extends AdminSettingsService {
       message: 'Connected · PostgreSQL Healthy',
     );
   }
+
+  @override
+  Future<JobsObservabilityReportModel> fetchJobsStatus() async {
+    return JobsObservabilityReportModel(
+      activeCount: 1,
+      anyRunning: false,
+      jobs: [
+        RegisteredJobStatusModel(
+          name: 'expiryJob',
+          isScheduled: true,
+          isRunning: false,
+          cronExpression: '0 6 * * *',
+          timezone: 'Asia/Colombo',
+          expiryWindowMonths: 7,
+          lastRunTime: DateTime.utc(2026, 12, 2, 6, 0),
+          lastRunStatus: 'success',
+          lastRunStats: const {
+            'expired_alerts_created': 1,
+            'warning_alerts_created': 4,
+            'alerts_auto_resolved': 2,
+          },
+        ),
+      ],
+      recentLogs: [
+        JobExecutionLogModel(
+          id: 1,
+          jobName: 'expiryJob',
+          triggerSource: 'cron',
+          status: 'success',
+          summary: const {
+            'expired_alerts_created': 1,
+            'warning_alerts_created': 4,
+            'alerts_auto_resolved': 2,
+          },
+          durationMs: 124,
+          startedAt: DateTime.utc(2026, 12, 2, 6, 0),
+          completedAt: DateTime.utc(2026, 12, 2, 6, 0, 0, 124),
+        ),
+      ],
+    );
+  }
 }
 
 Widget _buildScreenHarness({
@@ -355,6 +396,7 @@ void main() {
     expect(find.text('Staff & Security'), findsOneWidget);
     expect(find.text('Settings'), findsOneWidget);
     expect(find.text('Audit Logs'), findsOneWidget);
+    expect(find.text('Scheduled Jobs'), findsOneWidget);
     expect(find.text('Admin Access'), findsOneWidget);
     expect(find.text('Total Staff'), findsOneWidget);
     expect(find.text('04 Users'), findsOneWidget);
@@ -403,7 +445,8 @@ void main() {
     expect(find.text('Administration'), findsOneWidget);
     expect(find.text('Staff'), findsOneWidget);
     expect(find.text('Settings'), findsOneWidget);
-    expect(find.text('Audit Logs'), findsOneWidget);
+    expect(find.text('Audit'), findsOneWidget);
+    expect(find.text('Jobs'), findsOneWidget);
     expect(find.text('Change Password'), findsOneWidget);
     expect(find.text('nimal_pharm'), findsOneWidget);
   });
@@ -436,7 +479,7 @@ void main() {
   });
 
   testWidgets(
-      'StaffSecurityScreen hides KPI strip, Staff Accounts, Pharmacy Settings, and Audit Logs for Pharmacist while allowing Server Connection',
+      'StaffSecurityScreen hides KPI strip, Staff Accounts, Pharmacy Settings, Audit Logs, and Scheduled Jobs for Pharmacist while allowing Server Connection',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1.0;
@@ -466,6 +509,7 @@ void main() {
     expect(find.text('Account Security'), findsWidgets);
     expect(find.text('Server Connection'), findsOneWidget);
     expect(find.byKey(const Key('admin_tab_audit')), findsNothing);
+    expect(find.byKey(const Key('admin_tab_jobs')), findsNothing);
     expect(find.text('Pharmacist'), findsOneWidget);
     expect(find.text('Change Password'), findsOneWidget);
     expect(find.byKey(const Key('staff_accounts_section')), findsNothing);

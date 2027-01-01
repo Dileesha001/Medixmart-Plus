@@ -21,6 +21,7 @@ import '../../widgets/pos_search_bar.dart';
 import '../../widgets/status_badge.dart';
 import 'audit_logs_view.dart';
 import 'pharmacy_settings_view.dart';
+import 'scheduled_jobs_view.dart';
 import 'staff_account_dialog.dart';
 
 abstract final class _StaffBreakpoints {
@@ -80,7 +81,9 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
     required bool isAdmin,
   }) {
     final current = workspace?.activeTab ?? _fallbackTab;
-    if (!isAdmin && current == AdminWorkspaceTab.auditLogs) {
+    if (!isAdmin &&
+        (current == AdminWorkspaceTab.auditLogs ||
+            current == AdminWorkspaceTab.scheduledJobs)) {
       return AdminWorkspaceTab.staffAndSecurity;
     }
     return current;
@@ -91,13 +94,18 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
     AdminWorkspaceTab tab, {
     required bool isAdmin,
   }) {
-    if (!isAdmin && tab == AdminWorkspaceTab.auditLogs) return;
+    if (!isAdmin &&
+        (tab == AdminWorkspaceTab.auditLogs ||
+            tab == AdminWorkspaceTab.scheduledJobs)) {
+      return;
+    }
     final currentTab = _resolveActiveTab(workspace, isAdmin: isAdmin);
     if (tab == currentTab) return;
 
     final isPendingMutation =
         (context.read<AuthProvider?>()?.isChangingPassword ?? false) ||
-            (workspace?.isSavingSettings ?? false);
+            (workspace?.isSavingSettings ?? false) ||
+            (workspace?.isRunningJobAction ?? false);
     if (isPendingMutation) {
       _showSnackBar('Please wait for the current request to complete.');
       return;
@@ -109,6 +117,8 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
         workspace.ensureSettingsLoaded();
       } else if (isAdmin && tab == AdminWorkspaceTab.auditLogs) {
         workspace.ensureAuditLogsLoaded();
+      } else if (isAdmin && tab == AdminWorkspaceTab.scheduledJobs) {
+        workspace.ensureJobsStatusLoaded();
       }
     } else {
       setState(() => _fallbackTab = tab);
@@ -128,6 +138,9 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
         await workspace?.refreshSettings();
       case AdminWorkspaceTab.auditLogs:
         await workspace?.refreshAuditLogs();
+      case AdminWorkspaceTab.scheduledJobs:
+        if (workspace?.isRunningJobAction == true) return;
+        await workspace?.refreshJobsStatus();
     }
   }
 
@@ -202,9 +215,13 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
           if (tab == AdminWorkspaceTab.staffAndSecurity) {
             unawaited(context.read<StaffUserProvider?>()?.refresh());
           } else if (tab == AdminWorkspaceTab.settings) {
+            if (ws?.isSavingSettings == true) return;
             unawaited(ws?.refreshSettings());
           } else if (tab == AdminWorkspaceTab.auditLogs) {
             unawaited(ws?.refreshAuditLogs());
+          } else if (tab == AdminWorkspaceTab.scheduledJobs) {
+            if (ws?.isRunningJobAction == true) return;
+            unawaited(ws?.refreshJobsStatus());
           }
         },
         onSubmit: () {
@@ -495,6 +512,12 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
           );
         } else if (isAdmin && activeTab == AdminWorkspaceTab.auditLogs) {
           tabBody = AuditLogsView(areaWidth: areaWidth);
+        } else if (isAdmin && activeTab == AdminWorkspaceTab.scheduledJobs) {
+          tabBody = ScheduledJobsView(
+            areaWidth: areaWidth,
+            onSuccessMessage: (msg) => _showSnackBar(msg),
+            onErrorMessage: (msg) => _showSnackBar(msg, isError: true),
+          );
         } else {
           tabBody = Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -569,8 +592,10 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
           );
         }
 
-        final isSettingsSavePending = activeTab == AdminWorkspaceTab.settings &&
-            (workspaceProvider?.isSavingSettings ?? false);
+        final isTabMutationPending = (activeTab == AdminWorkspaceTab.settings &&
+                (workspaceProvider?.isSavingSettings ?? false)) ||
+            (activeTab == AdminWorkspaceTab.scheduledJobs &&
+                (workspaceProvider?.isRunningJobAction ?? false));
         final scrollBody = SingleChildScrollView(
           physics: isAdmin
               ? const AlwaysScrollableScrollPhysics()
@@ -599,7 +624,7 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
                       color: MmColors.bgBrand,
                       backgroundColor: MmColors.bgSurface,
                       notificationPredicate: (notification) =>
-                          !isSettingsSavePending &&
+                          !isTabMutationPending &&
                           defaultScrollNotificationPredicate(notification),
                       onRefresh: () => _handleRefreshCurrentTab(
                         workspace: workspaceProvider,
@@ -635,11 +660,17 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
         workspaceProvider != null &&
             (workspaceProvider.isLoadingAuditLogs ||
                 workspaceProvider.isRefreshingAuditLogs),
+      AdminWorkspaceTab.scheduledJobs =>
+        workspaceProvider != null &&
+            (workspaceProvider.isLoadingJobs ||
+                workspaceProvider.isRefreshingJobs),
     };
 
     final isRefreshBlocked = isRefreshing ||
         (activeTab == AdminWorkspaceTab.settings &&
-            (workspaceProvider?.isSavingSettings ?? false));
+            (workspaceProvider?.isSavingSettings ?? false)) ||
+        (activeTab == AdminWorkspaceTab.scheduledJobs &&
+            (workspaceProvider?.isRunningJobAction ?? false));
 
     if (isCompact) {
       return Container(
@@ -886,7 +917,12 @@ class _StaffSecurityScreenState extends State<StaffSecurityScreen> {
             (
               key: const Key('admin_tab_audit'),
               tab: AdminWorkspaceTab.auditLogs,
-              label: 'Audit Logs',
+              label: compactLabels ? 'Audit' : 'Audit Logs',
+            ),
+            (
+              key: const Key('admin_tab_jobs'),
+              tab: AdminWorkspaceTab.scheduledJobs,
+              label: compactLabels ? 'Jobs' : 'Scheduled Jobs',
             ),
           ]
         : [
@@ -2477,8 +2513,8 @@ class _WorkspaceTabPill extends StatelessWidget {
         borderRadius: BorderRadius.circular(MmRadius.sm),
         child: Container(
           alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(
-            horizontal: MmSpacing.md,
+          padding: EdgeInsets.symmetric(
+            horizontal: expand ? MmSpacing.sm : MmSpacing.md,
             vertical: 6,
           ),
           decoration: isActive

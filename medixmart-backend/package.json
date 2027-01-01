@@ -6,8 +6,9 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
-    "test": "npm run test:unit",
-    "test:unit": "node tests/unit/run_alert_service_validation_test.js && node tests/unit/run_batch_date_format_test.js && node tests/unit/run_business_date_test.js && node tests/unit/run_controller_validation_test.js && node tests/unit/run_medicine_stock_hold_test.js && node tests/unit/run_sale_business_date_test.js && node tests/unit/run_supplier_validation_sort_test.js",
+    "test": "npm run test:unit && npm run test:integration",
+    "test:pos-credit": "node --test tests/integration/customer_credit_checkout.test.js",
+    "test:unit": "node --test tests/unit/*.test.js && node tests/unit/run_alert_service_validation_test.js && node tests/unit/run_batch_date_format_test.js && node tests/unit/run_business_date_test.js && node tests/unit/run_controller_validation_test.js && node tests/unit/run_medicine_stock_hold_test.js && node tests/unit/run_sale_business_date_test.js && node tests/unit/run_supplier_validation_sort_test.js",
     "test:integration": "node tests/integration/runIntegrationSuite.js"
   },
   "keywords": [

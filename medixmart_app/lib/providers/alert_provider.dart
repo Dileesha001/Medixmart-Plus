@@ -30,6 +30,7 @@ class AlertProvider extends ChangeNotifier {
   bool _isLoading = false;
   bool _isRefreshing = false;
   bool _hasLoadedOnce = false;
+  bool _alertsStale = false;
   String? _errorMessage;
 
   // Mutation guards
@@ -145,13 +146,42 @@ class AlertProvider extends ChangeNotifier {
     }
   }
 
-  /// Loads summary and page 1 alerts on initial Alerts Center mount.
+  /// Loads summary and page 1 alerts on initial Alerts Center mount, or reloads
+  /// the current page when a prior external mutation marked cached alerts stale.
   Future<void> ensureLoaded() async {
-    if (_hasLoadedOnce || _isLoading) return;
-    await Future.wait([
-      _loadDashboardPreview(),
-      _fetchAlerts(page: 1),
-    ]);
+    if (_isLoading) return;
+    if (!_hasLoadedOnce) {
+      await Future.wait([
+        _loadDashboardPreview(),
+        _fetchAlerts(page: 1),
+      ]);
+    } else if (_alertsStale && !_isRefreshing) {
+      await Future.wait([
+        _loadDashboardPreview(),
+        _fetchAlerts(page: _currentPage),
+      ]);
+    }
+  }
+
+  /// Synchronizes summary counters, Dashboard preview, and any already-loaded
+  /// Alerts Center page after an external alert engine sweep (e.g., manual
+  /// Expiry Check or Low-Stock Scan from Administration).
+  ///
+  /// Preserves active filters and pagination (auto-clamping if resolved alerts
+  /// shrink [PaginationMeta.totalPages]), never drops an overlapping preview
+  /// fetch, and keeps the list marked stale if the background refresh fails so
+  /// returning to Alerts Center retries cleanly.
+  Future<void> syncAfterAlertMutation() async {
+    final shouldRefreshList = _hasLoadedOnce || _isLoading || _isRefreshing;
+    if (shouldRefreshList) {
+      _alertsStale = true;
+      await Future.wait([
+        _loadDashboardPreview(),
+        _fetchAlerts(page: _currentPage),
+      ]);
+    } else {
+      await _loadDashboardPreview();
+    }
   }
 
   /// Reloads summary, Dashboard preview, and the current Alerts Center page.
@@ -256,6 +286,7 @@ class AlertProvider extends ChangeNotifier {
       _pagination = response.pagination;
       _currentPage = response.pagination.page;
       _hasLoadedOnce = true;
+      _alertsStale = false;
       _errorMessage = null;
     } on ApiException catch (e) {
       if (epoch != _resetEpoch || seq != _requestSeq || _isDisposed) return;
@@ -358,6 +389,7 @@ class AlertProvider extends ChangeNotifier {
         _isLoading ||
         _isRefreshing ||
         _hasLoadedOnce ||
+        _alertsStale ||
         _errorMessage != null ||
         _resolvingIds.isNotEmpty ||
         _isRunningExpiryCheck;
@@ -377,6 +409,7 @@ class AlertProvider extends ChangeNotifier {
     _isLoading = false;
     _isRefreshing = false;
     _hasLoadedOnce = false;
+    _alertsStale = false;
     _errorMessage = null;
 
     _resolvingIds.clear();

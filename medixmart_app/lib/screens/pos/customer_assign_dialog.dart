@@ -8,6 +8,7 @@ import '../../utils/formatters.dart';
 import '../../widgets/mm_button.dart';
 import '../../widgets/mm_input_field.dart';
 import '../../widgets/mm_shortcut_widgets.dart';
+import '../customers/customer_picker_dialog.dart';
 
 /// Result returned from [showCustomerAssignDialog].
 class CustomerAssignResult {
@@ -101,6 +102,17 @@ class _CustomerAssignDialogState extends State<_CustomerAssignDialog> {
         ),
       ),
     );
+  }
+
+  Future<void> _findCustomer() async {
+    final customer = await showCustomerPicker(context);
+    if (customer == null || !mounted) return;
+    setState(() {
+      _idController.text = customer.id.toString();
+      _nameController.text = customer.name;
+      _balanceController.text = customer.balance.toStringAsFixed(2);
+      _limitController.text = customer.creditLimit.toStringAsFixed(2);
+    });
   }
 
   @override
@@ -204,6 +216,11 @@ class _CustomerAssignDialogState extends State<_CustomerAssignDialog> {
                   ),
                 ],
                 const SizedBox(height: MmSpacing.lg),
+                OutlinedButton.icon(
+                  onPressed: _findCustomer,
+                  icon: const Icon(Icons.search),
+                  label: const Text('Find registered customer'),
+                ),
                 MmInputField(
                   fieldKey: const Key('assign_customer_id_field'),
                   label: 'Customer ID',

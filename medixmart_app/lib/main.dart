@@ -16,6 +16,7 @@ import 'services/admin_settings_service.dart';
 import 'services/alert_service.dart';
 import 'services/api_client.dart';
 import 'services/auth_service.dart';
+import 'services/customer_service.dart';
 import 'services/medicine_service.dart';
 import 'services/sale_service.dart';
 import 'services/staff_user_service.dart';
@@ -36,6 +37,7 @@ class MedixmartApp extends StatefulWidget {
   final ServerConfigProvider? serverConfigProvider;
   final PosProvider? posProvider;
   final SupplierProvider? supplierProvider;
+  final CustomerService? customerService;
 
   const MedixmartApp({
     super.key,
@@ -49,6 +51,7 @@ class MedixmartApp extends StatefulWidget {
     this.serverConfigProvider,
     this.posProvider,
     this.supplierProvider,
+    this.customerService,
   });
 
   @override
@@ -73,6 +76,7 @@ class _MedixmartAppState extends State<MedixmartApp> {
   late final PosProvider _posProvider;
   late final SupplierService _supplierService;
   late final SupplierProvider _supplierProvider;
+  late final CustomerService _customerService;
 
   late final bool _ownsAuthProvider;
   late final bool _ownsDashboardProvider;
@@ -122,6 +126,7 @@ class _MedixmartAppState extends State<MedixmartApp> {
     _medicineService = MedicineService(_apiClient);
     _saleService = SaleService(_apiClient);
     _alertService = AlertService(_apiClient);
+    _customerService = widget.customerService ?? CustomerService(_apiClient);
 
     _ownsDashboardProvider = widget.dashboardProvider == null;
     _dashboardProvider = widget.dashboardProvider ??
@@ -129,6 +134,7 @@ class _MedixmartAppState extends State<MedixmartApp> {
           saleService: _saleService,
           medicineService: _medicineService,
           alertService: _alertService,
+          customerService: _customerService,
         );
 
     _ownsMedicineProvider = widget.medicineProvider == null;
@@ -149,7 +155,14 @@ class _MedixmartAppState extends State<MedixmartApp> {
 
     _ownsAdminWorkspaceProvider = widget.adminWorkspaceProvider == null;
     _adminWorkspaceProvider = widget.adminWorkspaceProvider ??
-        AdminWorkspaceProvider(service: _adminSettingsService);
+        AdminWorkspaceProvider(
+          service: _adminSettingsService,
+          alertService: _alertService,
+          onAlertEngineCompleted: () {
+            unawaited(_alertProvider.syncAfterAlertMutation());
+            _dashboardProvider.markDirty();
+          },
+        );
 
     _ownsServerConfigProvider = widget.serverConfigProvider == null;
     _serverConfigProvider = widget.serverConfigProvider ??
@@ -247,6 +260,7 @@ class _MedixmartAppState extends State<MedixmartApp> {
         ChangeNotifierProvider<SupplierProvider>.value(
           value: _supplierProvider,
         ),
+        Provider<CustomerService>.value(value: _customerService),
       ],
       child: MaterialApp(
         navigatorKey: _navigatorKey,

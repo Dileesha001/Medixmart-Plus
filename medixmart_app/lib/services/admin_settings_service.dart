@@ -64,6 +64,13 @@ class AdminSettingsService {
         .toList(growable: false);
   }
 
+  /// `GET /api/jobs/status` (Admin only)
+  Future<JobsObservabilityReportModel> fetchJobsStatus() async {
+    final envelope = await _apiClient.get('/jobs/status');
+    final data = (envelope['data'] as Map<String, dynamic>?) ?? const {};
+    return JobsObservabilityReportModel.fromJson(data);
+  }
+
   /// Probes `GET <resolvedBaseUrl>/health` on any candidate host without
   /// requiring authentication or mutating global [ApiConfig.customHost].
   Future<ServerHealthModel> checkServerHealth({String? candidateHost}) async {

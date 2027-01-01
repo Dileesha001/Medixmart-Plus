@@ -28,6 +28,7 @@ import 'package:medixmart_app/services/admin_settings_service.dart';
 import 'package:medixmart_app/services/alert_service.dart';
 import 'package:medixmart_app/services/api_client.dart';
 import 'package:medixmart_app/services/auth_service.dart';
+import 'package:medixmart_app/services/customer_service.dart';
 import 'package:medixmart_app/services/medicine_service.dart';
 import 'package:medixmart_app/services/sale_service.dart';
 import 'package:medixmart_app/services/staff_user_service.dart';
@@ -195,6 +196,30 @@ class _StubAlertService extends AlertService {
   }
 }
 
+class _StubCustomerService extends CustomerService {
+  int listCalls = 0;
+  _StubCustomerService() : super(ApiClient());
+
+  @override
+  Future<List<Customer>> list({String search = ''}) async {
+    listCalls++;
+    return const [
+      Customer(
+        id: 1,
+        name: 'Kamal Perera',
+        phone: '0771234567',
+        dateOfBirth: null,
+        creditLimit: 5000,
+        balance: 250,
+      ),
+    ];
+  }
+
+  @override
+  Future<CreditReport> outstandingCredit({String search = ''}) async =>
+      const CreditReport([], 0);
+}
+
 SaleDetailModel _sampleSaleDetail(SalePaymentType paymentType) {
   return SaleDetailModel(
     sale: SaleSummaryModel(
@@ -332,6 +357,7 @@ Widget _buildShellApp({
   SupplierProvider? supplierProvider,
   AlertProvider? alertProvider,
   PosProvider? posProvider,
+  CustomerService? customerService,
   ApiClient? apiClient,
   double textScale = 1.0,
 }) {
@@ -341,12 +367,14 @@ Widget _buildShellApp({
   final saleService = _ControlledSaleService();
   final staffService = _StubStaffUserService();
   final adminSettingsService = _StubAdminSettingsService();
+  final resolvedCustomerService = customerService ?? _StubCustomerService();
   final storage = _InMemoryStorage();
 
   return MultiProvider(
     key: key,
     providers: [
       if (apiClient != null) Provider<ApiClient>.value(value: apiClient),
+      Provider<CustomerService>.value(value: resolvedCustomerService),
       if (includeAuthProvider && authProvider != null)
         ChangeNotifierProvider<AuthProvider>.value(value: authProvider),
       ChangeNotifierProvider<DashboardProvider>(
@@ -397,7 +425,7 @@ Widget _buildShellApp({
 void main() {
   group('Keyboard Shortcuts Overlay & RBAC', () {
     testWidgets(
-      'F1 opens Admin overlay with 17 shortcuts, Admin label, live filtering, two-stage Esc, and F1 close',
+      'F1 opens Admin overlay with 18 shortcuts, Admin label, live filtering, two-stage Esc, and F1 close',
       (tester) async {
         tester.view.physicalSize = const Size(1440, 900);
         tester.view.devicePixelRatio = 1.0;
@@ -422,7 +450,7 @@ void main() {
           find.byKey(const Key('shortcuts_overlay_dialog')),
           findsOneWidget,
         );
-        expect(find.text('17 shortcuts'), findsOneWidget);
+        expect(find.text('18 shortcuts'), findsOneWidget);
         expect(find.text('Admin'), findsOneWidget);
         expect(
           find.byKey(const Key('shortcuts_pharmacist_badge')),
@@ -444,14 +472,14 @@ void main() {
           );
         }
 
-        // Live filter: "search" narrows to 3 of 17 matches under MATCHING SHORTCUTS
+        // Live filter: "search" narrows to 3 of 18 matches under MATCHING SHORTCUTS
         await tester.enterText(
           find.byKey(const Key('shortcuts_filter_input')),
           'search',
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('3 of 17 matches'), findsOneWidget);
+        expect(find.text('3 of 18 matches'), findsOneWidget);
         expect(find.text('MATCHING SHORTCUTS'), findsOneWidget);
         expect(find.text('Clear Filter'), findsOneWidget);
         expect(find.text('Done'), findsOneWidget);
@@ -464,7 +492,7 @@ void main() {
           find.byKey(const Key('shortcuts_overlay_dialog')),
           findsOneWidget,
         );
-        expect(find.text('17 shortcuts'), findsOneWidget);
+        expect(find.text('18 shortcuts'), findsOneWidget);
 
         // Second Esc closes modal
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -507,7 +535,7 @@ void main() {
     );
 
     testWidgets(
-      'Pharmacist overlay hides Alt+7 Admin, shows Pharmacist View badge & RBAC banner, and disables Alt+7 navigation',
+      'Pharmacist overlay hides Alt+8 Admin, allows Alt+7 Customers, shows Pharmacist View badge & RBAC banner, and disables Alt+8 navigation',
       (tester) async {
         tester.view.physicalSize = const Size(1440, 900);
         tester.view.devicePixelRatio = 1.0;
@@ -521,19 +549,30 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Alt+7 must not navigate Pharmacist to administration
+        // Alt+8 must not navigate Pharmacist to administration
         await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
-        await tester.sendKeyEvent(LogicalKeyboardKey.digit7);
+        await tester.sendKeyEvent(LogicalKeyboardKey.digit8);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
         await tester.pumpAndSettle();
         expect(dashboard.selectedNavId, 'dashboard');
 
-        // F1 shows Pharmacist View with 16 shortcuts & RBAC banner
+        // Alt+7 navigates Pharmacist to Customers
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.digit7);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+        await tester.pumpAndSettle();
+        expect(dashboard.selectedNavId, 'customers');
+
+        // F1 shows Pharmacist View with 17 shortcuts & RBAC banner
         await tester.sendKeyEvent(LogicalKeyboardKey.f1);
         await tester.pumpAndSettle();
 
         expect(find.text('Pharmacist View'), findsOneWidget);
-        expect(find.text('16 shortcuts'), findsOneWidget);
+        expect(find.text('17 shortcuts'), findsOneWidget);
+        expect(
+          find.byKey(const Key('shortcut_row_nav_customers')),
+          findsOneWidget,
+        );
         expect(find.byKey(const Key('shortcut_row_nav_admin')), findsNothing);
         expect(
           find.text(MmShortcutCatalog.pharmacistRbacNotice),
@@ -545,12 +584,12 @@ void main() {
           'search',
         );
         await tester.pumpAndSettle();
-        expect(find.text('3 of 16 matches'), findsOneWidget);
+        expect(find.text('3 of 17 matches'), findsOneWidget);
       },
     );
 
     testWidgets(
-      'missing AuthProvider, null user, and unknown role get neither Admin F1 hint nor Alt+7 navigation',
+      'missing AuthProvider, null user, and unknown role get neither Admin F1 hint nor Alt+8 navigation',
       (tester) async {
         tester.view.physicalSize = const Size(1440, 900);
         tester.view.devicePixelRatio = 1.0;
@@ -591,15 +630,15 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // Alt+7 must stay blocked for non-admin sessions
+          // Alt+8 must stay blocked for non-admin sessions
           await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
-          await tester.sendKeyEvent(LogicalKeyboardKey.digit7);
+          await tester.sendKeyEvent(LogicalKeyboardKey.digit8);
           await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
           await tester.pumpAndSettle();
           expect(
             dashboard.selectedNavId,
             'dashboard',
-            reason: 'Alt+7 must not navigate for ${testCase.label}',
+            reason: 'Alt+8 must not navigate for ${testCase.label}',
           );
 
           // F1 overlay must omit Admin-only shortcut
@@ -608,12 +647,12 @@ void main() {
           expect(
             find.byKey(const Key('shortcut_row_nav_admin')),
             findsNothing,
-            reason: 'Alt+7 Admin hint must be hidden for ${testCase.label}',
+            reason: 'Alt+8 Admin hint must be hidden for ${testCase.label}',
           );
           expect(
-            find.text('16 shortcuts'),
+            find.text('17 shortcuts'),
             findsOneWidget,
-            reason: 'Only 16 non-admin shortcuts for ${testCase.label}',
+            reason: 'Only 17 non-admin shortcuts for ${testCase.label}',
           );
 
           await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -625,7 +664,7 @@ void main() {
 
   group('Global Desktop Shortcuts & Safety Guards', () {
     testWidgets(
-      'Ctrl+K and / focus active search, Alt+1..7 and Alt+H switch views',
+      'Ctrl+K and / focus active search, Alt+1..8 and Alt+H switch views, and Customers supports Ctrl+K & F5',
       (tester) async {
         tester.view.physicalSize = const Size(1440, 900);
         tester.view.devicePixelRatio = 1.0;
@@ -636,6 +675,7 @@ void main() {
         final dashboard = DashboardProvider();
         final medService = _StubMedicineService();
         final saleService = _ControlledSaleService();
+        final customerService = _StubCustomerService();
         final posProvider = PosProvider(
           saleService: saleService,
           medicineService: medService,
@@ -647,6 +687,7 @@ void main() {
             dashboardProvider: dashboard,
             medicineProvider: MedicineProvider(service: medService),
             posProvider: posProvider,
+            customerService: customerService,
           ),
         );
         await tester.pumpAndSettle();
@@ -691,7 +732,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(posProvider.activeTab, PosWorkspaceTab.history);
 
-        // Alt+3 -> Medicines, Alt+4 -> Suppliers, Alt+7 -> Administration (Admin)
+        // Alt+3 -> Medicines, Alt+4 -> Suppliers, Alt+7 -> Customers, Alt+8 -> Administration (Admin)
         await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
         await tester.sendKeyEvent(LogicalKeyboardKey.digit3);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
@@ -706,6 +747,26 @@ void main() {
 
         await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
         await tester.sendKeyEvent(LogicalKeyboardKey.digit7);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+        await tester.pumpAndSettle();
+        expect(dashboard.selectedNavId, 'customers');
+        expect(customerService.listCalls, 1);
+
+        // Ctrl+K focuses customer search & F5 reloads CustomersScreen
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+        final customerSearchField =
+            tester.widget<TextField>(find.byType(TextField).first);
+        expect(customerSearchField.focusNode?.hasFocus, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.f5);
+        await tester.pumpAndSettle();
+        expect(customerService.listCalls, 2);
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.digit8);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
         await tester.pumpAndSettle();
         expect(dashboard.selectedNavId, 'administration');

@@ -4,11 +4,13 @@
  * across all scheduled background jobs (expiryJob, future birthdayJob, etc.).
  */
 const expiryJob = require('./expiryJob');
+const birthdayJob = require('./birthdayJob');
 const db = require('../config/db');
 
 // Registry of active job modules exposing { start, stop, getStatus }
 const registeredJobs = new Map([
-  ['expiryJob', expiryJob]
+  ['expiryJob', expiryJob],
+  ['birthdayJob', birthdayJob]
 ]);
 
 /**

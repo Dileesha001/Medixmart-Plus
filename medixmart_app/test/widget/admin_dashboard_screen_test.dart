@@ -19,10 +19,13 @@ import 'package:medixmart_app/providers/dashboard_provider.dart';
 import 'package:medixmart_app/providers/medicine_provider.dart';
 import 'package:medixmart_app/providers/pos_provider.dart';
 import 'package:medixmart_app/providers/supplier_provider.dart';
+import 'package:medixmart_app/screens/credit/outstanding_credit_screen.dart';
+import 'package:medixmart_app/screens/customers/customer_picker_dialog.dart';
 import 'package:medixmart_app/screens/dashboard/admin_dashboard_screen.dart';
 import 'package:medixmart_app/services/alert_service.dart';
 import 'package:medixmart_app/services/api_client.dart';
 import 'package:medixmart_app/services/auth_service.dart';
+import 'package:medixmart_app/services/customer_service.dart';
 import 'package:medixmart_app/services/medicine_service.dart';
 import 'package:medixmart_app/services/sale_service.dart';
 import 'package:medixmart_app/services/supplier_service.dart';
@@ -1381,6 +1384,17 @@ void main() {
             );
           }
 
+          if (request.method == 'GET' && path == '/api/customers/outstanding-credit') {
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'data': const [],
+                'meta': {'total': 0},
+              }),
+              200,
+            );
+          }
+
           if (request.method == 'GET' && path == '/api/sales') {
             final status = request.url.queryParameters['payment_status'];
             final filtered = status == null
@@ -1900,7 +1914,347 @@ void main() {
       alertProvider.dispose();
       authProvider.dispose();
     });
+
+    testWidgets(
+        'live Dashboard customer credit KPI shows real ledger total, surfaces inline credit error + Retry, drills down to OutstandingCreditScreen, and auto-refreshes after repayment',
+        (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var failCredit = true;
+      var balance = 12500.0;
+      final customerService = _LiveFakeCustomerService(
+        onOutstandingCredit: (_) async {
+          if (failCredit) {
+            throw const ApiException(
+              code: 'CREDIT_DOWN',
+              message: 'Customer credit ledger unreachable.',
+              statusCode: 503,
+            );
+          }
+          if (balance <= 0) {
+            return const CreditReport([], 0.0);
+          }
+          return CreditReport(
+            [
+              CreditCustomer(
+                10,
+                'Kamal Perera',
+                '0771234567',
+                balance,
+                '2026-12-01T10:00:00.000Z',
+              ),
+            ],
+            balance,
+          );
+        },
+        onRecordPayment: (id, amount, method) async {
+          balance -= double.parse(amount);
+        },
+      );
+      final saleService = _LiveFakeSaleService(
+        sevenDaySales: [
+          SaleSummaryModel(
+            id: 1,
+            invoiceNumber: 'INV-1',
+            userId: 1,
+            subtotal: 2000,
+            discountAmount: 0,
+            totalAmount: 2000,
+            paymentType: SalePaymentType.cash,
+            paidAmount: 2000,
+            creditAmount: 0,
+            paymentStatus: SalePaymentStatus.paid,
+            createdAt: DateTime(2026, 12, 5, 11, 0),
+          ),
+        ],
+      );
+      final medicineService = _LiveFakeMedicineService(medicines: const []);
+      final alertService = _LiveFakeAlertService(
+        summary: const AlertSummary.empty(),
+        alerts: const [],
+      );
+
+      final authProvider = createAuthenticatedAdmin();
+      final dashboardProvider = DashboardProvider(
+        saleService: saleService,
+        medicineService: medicineService,
+        customerService: customerService,
+        clock: () => fixedNow,
+        autoRefreshInterval: const Duration(seconds: 60),
+      );
+      final alertProvider = AlertProvider(service: alertService);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<AuthProvider>.value(value: authProvider),
+            ChangeNotifierProvider<DashboardProvider>.value(
+              value: dashboardProvider,
+            ),
+            ChangeNotifierProvider<AlertProvider>.value(value: alertProvider),
+            Provider<CustomerService>.value(value: customerService),
+            ChangeNotifierProvider<MedicineProvider>(
+              create: (_) => MedicineProvider(service: _StubMedicineService()),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const AdminDashboardScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Credit failure surfaces inline banner without blocking sales KPI
+      expect(find.text('Rs. 2,000.00'), findsOneWidget);
+      expect(
+        find.byKey(const Key('dashboard_credit_error_banner')),
+        findsOneWidget,
+      );
+      expect(find.text('Customer credit ledger unreachable.'), findsOneWidget);
+      expect(find.text('Unable to load credit'), findsOneWidget);
+
+      // Retry clears banner and populates live customer credit KPI
+      failCredit = false;
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('dashboard_credit_error_banner')),
+          matching: find.text('Retry'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('dashboard_credit_error_banner')),
+        findsNothing,
+      );
+      expect(find.text('Rs. 12,500.00'), findsOneWidget);
+      expect(find.text('1 customer with balance due'), findsOneWidget);
+
+      // Tapping Outstanding Credit KPI opens OutstandingCreditScreen directly
+      await tester.tap(find.byKey(const Key('dashboard_kpi_creditDue')));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(OutstandingCreditScreen), findsOneWidget);
+      expect(find.text('Total: Rs. 12500.00'), findsOneWidget);
+      expect(dashboardProvider.isAutoRefreshActive, isFalse);
+
+      // Record Rs. 2,500 payment & return -> Dashboard immediately reflects Rs. 10,000.00
+      await tester.tap(find.text('Record payment'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, '2500');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(find.text('Total: Rs. 10000.00'), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(OutstandingCreditScreen), findsNothing);
+      expect(find.text('Rs. 10,000.00'), findsOneWidget);
+      expect(dashboardProvider.isAutoRefreshActive, isTrue);
+
+      // Navigating to Customers tab and returning to Dashboard also marks dirty & refreshes
+      balance = 4000.0;
+      await tester.tap(find.text('Customers'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Dashboard'));
+      await tester.pumpAndSettle();
+      expect(find.text('Rs. 4,000.00'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      dashboardProvider.dispose();
+      alertProvider.dispose();
+      authProvider.dispose();
+    });
+
+    testWidgets(
+        'MedixmartApp wires shared ApiClient into CustomersScreen and showCustomerPicker so 401 revokes session',
+        (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var revokeCustomers = false;
+      var customerListCalls = 0;
+
+      final storage = _InMemoryTestTokenStorage({
+        AuthProvider.tokenStorageKey: 'admin-jwt',
+      });
+      final authProvider = AuthProvider(
+        authService: const _NoOpAuthService(),
+        tokenStorage: storage,
+        initialStatus: AuthStatus.authenticated,
+        initialUser: adminUser,
+        initialToken: 'admin-jwt',
+      );
+
+      final apiClient = ApiClient(
+        httpClient: MockClient((request) async {
+          final path = request.url.path;
+          if (path == '/api/customers') {
+            customerListCalls++;
+            if (revokeCustomers) {
+              return http.Response(
+                jsonEncode({
+                  'success': false,
+                  'error': {
+                    'code': 'AUTH_SESSION_REVOKED',
+                    'message': 'Session expired. Please sign in again.',
+                  },
+                }),
+                401,
+              );
+            }
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'data': [
+                  {
+                    'id': 1,
+                    'name': 'Shared Client Customer',
+                    'phone': '0771112233',
+                    'date_of_birth': null,
+                    'credit_limit': '5000.00',
+                    'current_balance': '300.00',
+                  },
+                ],
+                'meta': {'hasNextPage': false},
+              }),
+              200,
+            );
+          }
+          if (path == '/api/customers/outstanding-credit') {
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'data': [
+                  {
+                    'id': 1,
+                    'name': 'Shared Client Customer',
+                    'phone': '0771112233',
+                    'current_balance': '300.00',
+                    'last_payment_date': null,
+                  },
+                ],
+                'meta': {'total': 300},
+              }),
+              200,
+            );
+          }
+          if (path == '/api/alerts/summary') {
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'data': {
+                  'total_active': 0,
+                  'danger_count': 0,
+                  'warning_count': 0,
+                  'info_count': 0,
+                  'expired_count': 0,
+                  'expiring_soon_count': 0,
+                  'low_stock_count': 0,
+                },
+              }),
+              200,
+            );
+          }
+          if (path == '/api/alerts' ||
+              path == '/api/medicines' ||
+              path == '/api/sales') {
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'data': const [],
+                'meta': {
+                  'page': 1,
+                  'limit': 50,
+                  'totalRecords': 0,
+                  'totalPages': 1,
+                  'hasNextPage': false,
+                  'hasPrevPage': false,
+                },
+              }),
+              200,
+            );
+          }
+          if (path == '/api/categories') {
+            return http.Response(
+              jsonEncode({'success': true, 'data': const []}),
+              200,
+            );
+          }
+          return http.Response('Not found: $path', 404);
+        }),
+        tokenStorage: storage,
+        baseUrlOverride: 'http://127.0.0.1:3000/api',
+      );
+
+      await tester.pumpWidget(
+        MedixmartApp(
+          authProvider: authProvider,
+          apiClient: apiClient,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Dashboard loads live customer credit total via shared CustomerService
+      expect(find.text('Rs. 300.00'), findsOneWidget);
+
+      // Opening Customers tab loads through shared ApiClient (not detached instance)
+      await tester.tap(find.text('Customers'));
+      await tester.pumpAndSettle();
+      expect(find.text('Shared Client Customer'), findsOneWidget);
+      expect(customerListCalls, 1);
+
+      // showCustomerPicker also resolves shared CustomerService from Provider
+      final ctx = tester.element(find.text('Shared Client Customer'));
+      final pickerFuture = showCustomerPicker(ctx);
+      await tester.pumpAndSettle();
+      expect(customerListCalls, 2);
+      expect(find.text('Select registered customer'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(await pickerFuture, isNull);
+
+      // 401 on customer list triggers shared ApiClient.onSessionRevoked -> LoginScreen
+      revokeCustomers = true;
+      await tester.tap(find.byIcon(Icons.search));
+      await tester.pumpAndSettle();
+      expect(find.text('Staff Sign In'), findsOneWidget);
+    });
   });
+}
+
+class _LiveFakeCustomerService extends CustomerService {
+  final Future<CreditReport> Function(String search)? onOutstandingCredit;
+  final Future<void> Function(int id, String amount, String method)?
+      onRecordPayment;
+
+  _LiveFakeCustomerService({
+    this.onOutstandingCredit,
+    this.onRecordPayment,
+  }) : super(ApiClient());
+
+  @override
+  Future<List<Customer>> list({String search = ''}) async => const [];
+
+  @override
+  Future<CreditReport> outstandingCredit({String search = ''}) async {
+    if (onOutstandingCredit != null) return onOutstandingCredit!(search);
+    return const CreditReport([], 0.0);
+  }
+
+  @override
+  Future<void> recordPayment(int id, String amount, String method) async {
+    if (onRecordPayment != null) {
+      await onRecordPayment!(id, amount, method);
+    }
+  }
 }
 
 class _LiveFakeSaleService extends SaleService {
