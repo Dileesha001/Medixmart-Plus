@@ -22,7 +22,10 @@ const integrationScripts = [
   'run_jobs_observability_test.js',
   'run_admin_api_test.js',
   'run_hardening_tuning_test.js',
-  'run_business_timezone_pool_test.js'
+  'run_business_timezone_pool_test.js',
+  'customer_birthday.test.js',
+  'run_reports_test.js',
+  'run_supplier_batch_test.js'
 ];
 
 const runScript = (scriptName) => new Promise((resolve, reject) => {
@@ -50,6 +53,10 @@ const runIntegrationSuite = async () => {
     await assertIntegrationDatabase(db);
     await db.closePool();
 
+    // POS requires empty tables before any other fixture is inserted.
+    if (process.env.POS_CREDIT_TEST === '1') {
+      await runScript('customer_credit_checkout.test.js');
+    }
     for (const scriptName of integrationScripts) {
       console.log(`[INTEGRATION] Running ${scriptName}`);
       await runScript(scriptName);

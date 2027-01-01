@@ -4,6 +4,7 @@
  * active/inactive status toggling, and safe soft-deactivation.
  */
 const db = require('../config/db');
+const listPagination = require('../utils/inventoryPagination');
 const { successResponse, paginatedResponse } = require('../utils/response');
 const { ValidationError, NotFoundError } = require('../utils/errors');
 
@@ -138,15 +139,11 @@ const listSuppliers = async (req, res) => {
   const {
     search,
     is_active,
-    page = 1,
-    limit = 20,
     sortBy = 'name',
     sortOrder = 'asc'
   } = req.query;
 
-  const pageNum = Math.max(1, parseInt(page, 10) || 1);
-  const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
-  const offset = (pageNum - 1) * limitNum;
+  const { pageNum, limitNum, offset } = listPagination(req.query);
 
   // Allowed sort columns whitelist against SQL injection
   const allowedSortCols = {
@@ -162,10 +159,10 @@ const listSuppliers = async (req, res) => {
   const params = [];
   let paramIdx = 1;
 
-  // Filter: search across name, phone, and contact_person
+  // Filter: search across name, phone, contact_person, and email
   if (typeof search === 'string' && search.trim() !== '') {
     conditions.push(
-      `(name ILIKE $${paramIdx} OR phone ILIKE $${paramIdx} OR COALESCE(contact_person, '') ILIKE $${paramIdx})`
+      `(name ILIKE $${paramIdx} OR phone ILIKE $${paramIdx} OR COALESCE(contact_person, '') ILIKE $${paramIdx} OR COALESCE(email, '') ILIKE $${paramIdx})`
     );
     params.push(`%${search.trim()}%`);
     paramIdx++;

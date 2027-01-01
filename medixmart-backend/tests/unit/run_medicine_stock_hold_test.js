@@ -112,10 +112,16 @@ const origLoad = Module._load;
 Module._load = function (req, parent, isMain) {
   if (req === '../config/db') return fakeDb;
   if (req === '../config/environment') return { business: { timezone: 'Asia/Colombo' } };
+  if (req === '../utils/businessDate') return () => TODAY;
   return origLoad.call(this, req, parent, isMain);
 };
 
-const ctrl = require(path.resolve(__dirname, '../../src/controllers/medicine.controller'));
+let ctrl;
+try {
+  ctrl = require(path.resolve(__dirname, '../../src/controllers/medicine.controller'));
+} finally {
+  Module._load = origLoad;
+}
 
 function makeRes() {
   return {

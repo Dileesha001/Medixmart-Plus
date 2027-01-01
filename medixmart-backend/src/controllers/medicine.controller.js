@@ -3,6 +3,7 @@
  * Manages medicine catalogue search, retrieval, creation, updates, and soft-deactivation.
  */
 const db = require('../config/db');
+const listPagination = require('../utils/inventoryPagination');
 const getBusinessDate = require('../utils/businessDate');
 const { successResponse, paginatedResponse } = require('../utils/response');
 const { ValidationError, NotFoundError } = require('../utils/errors');
@@ -113,19 +114,18 @@ const MEDICINE_STOCK_SELECT = `
 `;
 
 const MEDICINE_STOCK_JOINS = (businessDateParam) => `
-    LEFT JOIN (
+    LEFT JOIN LATERAL (
       SELECT
-        b.medicine_id,
         COALESCE(SUM(b.current_quantity) FILTER (WHERE b.expiry_date >= $${businessDateParam}), 0)::int AS available_stock,
         (
           COALESCE(BOOL_OR(b.expiry_date < $${businessDateParam}), FALSE)
           AND COALESCE(SUM(b.current_quantity) FILTER (WHERE b.expiry_date >= $${businessDateParam}), 0) = 0
         ) AS is_expired_hold
       FROM batches b
-      WHERE b.is_active = TRUE
+      WHERE b.medicine_id = m.id
+        AND b.is_active = TRUE
         AND b.current_quantity > 0
-      GROUP BY b.medicine_id
-    ) bs ON bs.medicine_id = m.id
+    ) bs ON TRUE
     LEFT JOIN LATERAL (
       SELECT
         b.batch_number AS earliest_batch_number,
@@ -150,22 +150,18 @@ const listMedicines = async (req, res) => {
     search,
     category_id,
     is_active,
-    page = 1,
-    limit = 20,
     sortBy = 'name',
     sortOrder = 'asc'
   } = req.query;
 
-  const pageNum = parsePositiveId(page, 'page');
-  const limitNum = Math.min(100, parsePositiveId(limit, 'limit'));
-  const offset = (pageNum - 1) * limitNum;
+  const { pageNum, limitNum, offset } = listPagination(req.query);
   const businessDate = getBusinessDate();
   const categoryId = category_id !== undefined && category_id !== ''
     ? parsePositiveId(category_id, 'category_id')
     : undefined;
-  const activeFilter = is_active !== undefined
-    ? parseBoolean(is_active, 'is_active')
-    : undefined;
+  const activeFilter = is_active === undefined || is_active.trim().toLowerCase() === 'all'
+    ? undefined
+    : parseBoolean(is_active.trim().toLowerCase(), 'is_active');
 
   // Allowed sort columns whitelist against SQL injection
   const allowedSortCols = {
@@ -175,7 +171,9 @@ const listMedicines = async (req, res) => {
     created_at: 'm.created_at',
     id: 'm.id'
   };
-  const sortCol = allowedSortCols[sortBy] || 'm.name';
+  const sortCol = Object.prototype.hasOwnProperty.call(allowedSortCols, sortBy)
+    ? allowedSortCols[sortBy]
+    : 'm.name';
   const sortDir = sortOrder.toLowerCase() === 'desc' ? 'DESC' : 'ASC';
 
   const conditions = [];
@@ -221,7 +219,7 @@ const listMedicines = async (req, res) => {
 
   // Fetch paginated records with category join
   const dataQuery = `
-    SELECT 
+    SELECT
       m.id,
       m.category_id,
       c.name AS category_name,
@@ -237,12 +235,15 @@ const listMedicines = async (req, res) => {
       m.created_at,
       m.updated_at,
       ${MEDICINE_STOCK_SELECT}
-    FROM medicines m
+    FROM (
+      SELECT m.* FROM medicines m
+      ${whereClause}
+      ORDER BY ${sortCol} ${sortDir}, m.id
+      LIMIT $${paramIdx + 1} OFFSET $${paramIdx + 2}
+    ) m
     LEFT JOIN categories c ON m.category_id = c.id
     ${MEDICINE_STOCK_JOINS(paramIdx)}
-    ${whereClause}
-    ORDER BY ${sortCol} ${sortDir}
-    LIMIT $${paramIdx + 1} OFFSET $${paramIdx + 2}
+    ORDER BY ${sortCol} ${sortDir}, m.id
   `;
 
   const dataResult = await db.query(dataQuery, [...params, businessDate, limitNum, offset]);
@@ -318,7 +319,7 @@ const createMedicine = async (req, res) => {
   const cleanName = validateMedicineText(name, 'name', { required: true, nullable: false });
   const cleanGenericName = validateMedicineText(generic_name, 'generic_name');
   const cleanBrand = validateMedicineText(brand, 'brand');
-  const cleanDosageForm = dosage_form === null || dosage_form === ''
+  const cleanDosageForm = dosage_form === null || (typeof dosage_form === 'string' && !dosage_form.trim())
     ? 'Tablet'
     : validateMedicineText(dosage_form, 'dosage_form', { nullable: false });
   const cleanStrength = validateMedicineText(strength, 'strength');
@@ -386,7 +387,7 @@ const updateMedicine = async (req, res) => {
   const cleanName = name !== undefined ? validateMedicineText(name, 'name', { required: true, nullable: false }) : undefined;
   const cleanGenericName = generic_name !== undefined ? validateMedicineText(generic_name, 'generic_name') : undefined;
   const cleanBrand = brand !== undefined ? validateMedicineText(brand, 'brand') : undefined;
-  const cleanDosageForm = dosage_form !== undefined && dosage_form !== null && dosage_form !== ''
+  const cleanDosageForm = dosage_form !== undefined && dosage_form !== null && (typeof dosage_form !== 'string' || dosage_form.trim())
     ? validateMedicineText(dosage_form, 'dosage_form', { nullable: false })
     : undefined;
   const cleanStrength = strength !== undefined ? validateMedicineText(strength, 'strength') : undefined;

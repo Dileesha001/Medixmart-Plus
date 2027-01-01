@@ -1,6 +1,6 @@
 /**
  * Expiry Alert SQL Engine & Service Integration Test Suite.
- * Verifies fixture-scoped expiry generation, transitions, and alert API behavior.
+ * Verifies production expiry generation, transitions, and alert API behavior.
  */
 const crypto = require('crypto');
 const request = require('supertest');
@@ -31,10 +31,11 @@ const cleanupFixtures = async (fixtures) => {
       [batchIds, fixtures.medicineId]
     );
     if (batchIds.length > 0) {
-      await client.query('DELETE FROM sale_items WHERE batch_id = ANY($1::int[])', [batchIds]);
       await client.query('DELETE FROM batches WHERE id = ANY($1::int[])', [batchIds]);
     }
+    // Batch DELETE can recreate a low-stock warning via the stock trigger.
     if (fixtures.medicineId) {
+      await client.query("DELETE FROM alerts WHERE reference_table = 'medicines' AND reference_id = $1", [fixtures.medicineId]);
       await client.query('DELETE FROM medicines WHERE id = $1', [fixtures.medicineId]);
     }
     if (fixtures.supplierId) {
@@ -58,7 +59,7 @@ const cleanupFixtures = async (fixtures) => {
 
 async function runExpiryEngineTests() {
   console.log('====================================================');
-  console.log(' Starting fixture-scoped expiry alert integration tests');
+  console.log(' Starting production expiry alert integration tests');
   console.log('====================================================');
 
   const runId = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}`;
@@ -117,18 +118,28 @@ async function runExpiryEngineTests() {
       return batchId;
     };
 
+    // Run global checks on the approved disposable catalog before inserting fixtures.
+    await alertService.generateExpiryAlerts(7);
+    const baselineSummary = await alertService.getAlertSummary();
     const batchAId = await insertBatch('EXPIRED', 50, 50, "CURRENT_DATE - INTERVAL '10 days'");
     const batchBId = await insertBatch('WARNING', 100, 100, "CURRENT_DATE + INTERVAL '3 months'");
     await insertBatch('SAFE', 200, 200, "CURRENT_DATE + INTERVAL '12 months'");
     await insertBatch('DEPLETED', 50, 0, "CURRENT_DATE + INTERVAL '2 months'");
     await insertBatch('INACTIVE', 30, 30, "CURRENT_DATE - INTERVAL '5 days'", false);
 
-    // Capture the global summary as a baseline; later comparisons account only
-    // for the two alerts generated for these fixture batches.
-    const baselineSummary = await alertService.getAlertSummary();
-
-    console.log('\n[3/7] Generating expiry alerts only for this test\'s batches...');
-    const firstRun = await alertService.generateExpiryAlertsForBatches(7, fixtures.batchIds);
+    console.log('\n[3/7] Generating expiry alerts for the disposable catalog...');
+    const { rows: [admin] } = await db.query(
+      "SELECT id, role, token_version FROM users WHERE is_active AND role = 'admin' ORDER BY id LIMIT 1"
+    );
+    assert.ok(admin);
+    const adminToken = require('jsonwebtoken').sign(
+      { sub: admin.id, role: admin.role, token_version: admin.token_version },
+      require('../../src/config/environment').jwt.secret, { expiresIn: '5m' }
+    );
+    const trigger = await request(app).post('/api/alerts/generate-expiry')
+      .auth(adminToken, { type: 'bearer' })
+      .send({ months_ahead: 7 }).expect(200);
+    const firstRun = trigger.body.data.stats;
     assert.strictEqual(firstRun.expired_alerts_created, 1);
     assert.strictEqual(firstRun.warning_alerts_created, 1);
 
@@ -157,8 +168,8 @@ async function runExpiryEngineTests() {
     assert.strictEqual(firstSummary.danger_count, baselineSummary.danger_count + 1);
     assert.strictEqual(firstSummary.warning_count, baselineSummary.warning_count + 1);
 
-    console.log('\n[4/7] Checking fixture-scoped idempotency...');
-    const secondRun = await alertService.generateExpiryAlertsForBatches(7, fixtures.batchIds);
+    console.log('\n[4/7] Checking production idempotency...');
+    const secondRun = await alertService.generateExpiryAlerts(7);
     assert.deepStrictEqual(secondRun, emptyStats());
     const fixtureActiveCount = await db.query(
       `SELECT COUNT(*)::int AS count
@@ -171,9 +182,9 @@ async function runExpiryEngineTests() {
     );
     assert.strictEqual(fixtureActiveCount.rows[0].count, 2);
 
-    console.log('\n[5/7] Checking fixture-scoped auto-resolution on depletion...');
+    console.log('\n[5/7] Checking production auto-resolution on depletion...');
     await db.query('UPDATE batches SET current_quantity = 0 WHERE id = $1', [batchBId]);
-    const depletedRun = await alertService.generateExpiryAlertsForBatches(7, fixtures.batchIds);
+    const depletedRun = await alertService.generateExpiryAlerts(7);
     assert.strictEqual(depletedRun.alerts_auto_resolved, 1);
     const resolvedWarning = await db.query(
       `SELECT is_resolved, resolved_at
@@ -185,11 +196,11 @@ async function runExpiryEngineTests() {
     assert.strictEqual(resolvedWarning.rows[0].is_resolved, true);
     assert.ok(resolvedWarning.rows[0].resolved_at !== null);
 
-    console.log('\n[6/7] Checking fixture-scoped warning-to-expired transition...');
+    console.log('\n[6/7] Checking production warning-to-expired transition...');
     const graduationBatchId = await insertBatch('GRAD', 40, 40, "CURRENT_DATE + INTERVAL '1 month'");
-    await alertService.generateExpiryAlertsForBatches(7, fixtures.batchIds);
+    await alertService.generateExpiryAlerts(7);
     await db.query("UPDATE batches SET expiry_date = CURRENT_DATE - INTERVAL '1 day' WHERE id = $1", [graduationBatchId]);
-    const graduationRun = await alertService.generateExpiryAlertsForBatches(7, fixtures.batchIds);
+    const graduationRun = await alertService.generateExpiryAlerts(7);
     assert.strictEqual(graduationRun.expired_alerts_created, 1);
     assert.strictEqual(graduationRun.alerts_auto_resolved, 1);
 
@@ -219,7 +230,7 @@ async function runExpiryEngineTests() {
       (alert) => alert.reference_table === 'batches' && alert.reference_id === batchAId
     );
     assert.ok(targetAlert, 'The resolve target must belong to this test\'s expired batch.');
-    // The paginated global list is checked for shape above; target ownership comes from the fixture-scoped query.
+    // The paginated global list is checked for shape above; target ownership comes from the production query.
 
     const summaryRes = await request(app)
       .get('/api/alerts/summary')
@@ -243,8 +254,6 @@ async function runExpiryEngineTests() {
     assert.strictEqual(pharmTriggerRes.statusCode, 403);
     assert.strictEqual(pharmTriggerRes.body.error.code, 'AUTH_FORBIDDEN_ROLE');
 
-    // The successful admin endpoint invokes the global engine. Its success path
-    // is covered by a mocked controller unit assertion, not this fixture test.
     console.log('\n====================================================');
     console.log(' Fixture-scoped expiry alert integration tests passed.');
     console.log('====================================================');

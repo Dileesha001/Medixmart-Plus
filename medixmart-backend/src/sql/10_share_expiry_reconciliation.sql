@@ -1,5 +1,4 @@
--- Fixture-scoped expiry alert engine. The existing generate_expiry_alerts(integer)
--- function remains unchanged and continues to serve full-catalog production runs.
+-- Shared reconciliation for receiving and scheduled scans. NULL means full catalog.
 CREATE OR REPLACE FUNCTION generate_expiry_alerts_for_batches(
     p_months_ahead INT,
     p_batch_ids INT[]
@@ -21,7 +20,7 @@ BEGIN
         RAISE EXCEPTION 'months_ahead must be between 1 and 36.' USING ERRCODE = '22023';
     END IF;
 
-    IF p_batch_ids IS NULL OR cardinality(p_batch_ids) = 0 THEN
+    IF cardinality(p_batch_ids) = 0 THEN
         RETURN QUERY SELECT 0::INT, 0::INT, 0::INT;
         RETURN;
     END IF;
@@ -44,7 +43,7 @@ BEGIN
         FROM batches b
         WHERE a.reference_table = 'batches'
           AND a.reference_id = b.id
-          AND b.id = ANY(p_batch_ids)
+          AND (p_batch_ids IS NULL OR b.id = ANY(p_batch_ids))
           AND a.is_resolved = FALSE
           AND a.alert_type IN ('expiry_warning', 'expired')
           AND (b.current_quantity = 0 OR b.is_active = FALSE)
@@ -59,7 +58,7 @@ BEGIN
         FROM batches b
         WHERE a.reference_table = 'batches'
           AND a.reference_id = b.id
-          AND b.id = ANY(p_batch_ids)
+          AND (p_batch_ids IS NULL OR b.id = ANY(p_batch_ids))
           AND a.is_resolved = FALSE
           AND a.alert_type = 'expiry_warning'
           AND b.expiry_date < CURRENT_DATE
@@ -87,7 +86,7 @@ BEGIN
             FALSE
         FROM batches b
         JOIN medicines m ON b.medicine_id = m.id
-        WHERE b.id = ANY(p_batch_ids)
+        WHERE (p_batch_ids IS NULL OR b.id = ANY(p_batch_ids))
           AND b.expiry_date < CURRENT_DATE
           AND b.current_quantity > 0
           AND b.is_active = TRUE
@@ -124,7 +123,7 @@ BEGIN
         FROM batches b
         JOIN medicines m ON b.medicine_id = m.id
         JOIN suppliers s ON b.supplier_id = s.id
-        WHERE b.id = ANY(p_batch_ids)
+        WHERE (p_batch_ids IS NULL OR b.id = ANY(p_batch_ids))
           AND b.expiry_date >= CURRENT_DATE
           AND b.expiry_date <= (CURRENT_DATE + v_target_interval)
           AND b.current_quantity > 0
@@ -143,4 +142,16 @@ BEGIN
 
     RETURN QUERY SELECT v_expired_count, v_warning_count, v_resolved_count;
 END;
+$$;
+
+-- Preserve the existing global signature and scheduled/admin callers.
+CREATE OR REPLACE FUNCTION generate_expiry_alerts(p_months_ahead INT DEFAULT 7)
+RETURNS TABLE (
+    expired_alerts_created INT,
+    warning_alerts_created INT,
+    alerts_auto_resolved INT
+)
+LANGUAGE sql
+AS $$
+    SELECT * FROM generate_expiry_alerts_for_batches(p_months_ahead, NULL::INT[]);
 $$;

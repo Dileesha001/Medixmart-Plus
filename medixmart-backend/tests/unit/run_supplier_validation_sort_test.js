@@ -48,6 +48,9 @@ async function testSupplierIds() {
 }
 
 async function testSupplierSorting() {
+  for (const query of [{ page: '1x' }, { page: '21474838', limit: '100' }, { search: ['a'] }, { sortBy: ['name'] }]) {
+    await expectValidationError(controller.listSuppliers({ query }, response()));
+  }
   const validSorts = [
     ['name', 'ORDER BY name ASC, id ASC'],
     ['created_at', 'ORDER BY created_at ASC, id ASC']
@@ -66,10 +69,20 @@ async function testSupplierSorting() {
   console.log('[PASS] Allowed sort columns work; invalid and prototype values fall back to name');
 }
 
+async function testSupplierSearchIncludesEmail() {
+  queries.length = 0;
+  await controller.listSuppliers({ query: { search: 'supplier@example.test' } }, response());
+  const dataQuery = queries.find((query) => query.sql.includes('ORDER BY'));
+  assert.match(dataQuery.sql, /COALESCE\(email, ''\) ILIKE \$\d+/i);
+  assert.ok(dataQuery.params.includes('%supplier@example.test%'));
+  console.log('[PASS] Supplier search includes email using a parameterized pattern');
+}
+
 async function run() {
   console.log('Starting supplier validation and sorting tests');
   await testSupplierIds();
   await testSupplierSorting();
+  await testSupplierSearchIncludesEmail();
   console.log('All supplier validation and sorting tests passed');
 }
 

@@ -1,13 +1,15 @@
 /**
  * Batches Controller.
- * Manages FEFO batch listing, 7-month expiring/return-candidate queries,
+ * Manages FEFO batch listing, configured expiring/return-candidate queries,
  * single-batch inspection, and authenticated stock receipt intake.
  *
  * Uses existing harmonized `batches` columns and preserves database triggers
  * (e.g. trg_check_low_stock_after_batch_change).
  */
 const db = require('../config/db');
+const listPagination = require('../utils/inventoryPagination');
 const config = require('../config/environment');
+const alertService = require('../services/alert.service');
 const getBusinessDate = require('../utils/businessDate');
 const { successResponse, paginatedResponse } = require('../utils/response');
 const { ValidationError, NotFoundError } = require('../utils/errors');
@@ -58,7 +60,7 @@ const BATCH_SELECT_COLUMNS = `
  * @returns {number}
  */
 const parsePositiveInt = (rawValue, fieldName) => {
-  const str = String(rawValue === undefined || rawValue === null ? '' : rawValue).trim();
+  const str = toStrictNumericString(rawValue);
   if (!/^\d+$/.test(str)) {
     throw new ValidationError(`${fieldName} must be a valid positive integer.`, [
       { field: fieldName, message: 'Invalid positive integer.' }
@@ -71,6 +73,18 @@ const parsePositiveInt = (rawValue, fieldName) => {
     ]);
   }
   return parsed;
+};
+
+/**
+ * Convert only primitive numbers or strings to a validation string.
+ * Objects and arrays must not become valid inputs through String coercion.
+ * @param {any} rawValue
+ * @returns {string}
+ */
+const toStrictNumericString = (rawValue) => {
+  if (typeof rawValue === 'string') return rawValue.trim();
+  if (typeof rawValue === 'number' && Number.isFinite(rawValue)) return String(rawValue);
+  return '';
 };
 
 /**
@@ -125,10 +139,10 @@ const validateIsoDate = (rawValue, fieldName) => {
  * @returns {{ valid: boolean, value?: string, message?: string }}
  */
 const validateMoney = (rawValue, fieldName) => {
-  if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') {
+  const str = toStrictNumericString(rawValue);
+  if (str === '') {
     return { valid: false, message: `${fieldName} is required.` };
   }
-  const str = String(rawValue).trim();
   if (!MONEY_PATTERN.test(str)) {
     return {
       valid: false,
@@ -155,14 +169,10 @@ const listBatches = async (req, res) => {
     medicine_id,
     supplier_id,
     status,
-    include_empty,
-    page = 1,
-    limit = 20
+    include_empty
   } = req.query;
 
-  const pageNum = Math.max(1, parseInt(page, 10) || 1);
-  const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
-  const offset = (pageNum - 1) * limitNum;
+  const { pageNum, limitNum, offset } = listPagination(req.query);
 
   const includeEmpty = parseBooleanQuery(include_empty, 'include_empty', false);
   const normalizedStatus = status !== undefined ? String(status).trim().toLowerCase() : undefined;
@@ -196,14 +206,14 @@ const listBatches = async (req, res) => {
     case 'available':
     case 'active':
       conditions.push('b.is_active = TRUE');
-      conditions.push('b.current_quantity > 0');
+      if (!includeEmpty) conditions.push('b.current_quantity > 0');
       conditions.push(`b.expiry_date >= $${paramIdx}::date`);
       params.push(today);
       paramIdx++;
       break;
     case 'expiring_soon':
       conditions.push('b.is_active = TRUE');
-      conditions.push('b.current_quantity > 0');
+      if (!includeEmpty) conditions.push('b.current_quantity > 0');
       conditions.push(`b.expiry_date >= $${paramIdx}::date`);
       conditions.push(`b.expiry_date <= ($${paramIdx}::date + ($${paramIdx + 1}::int * INTERVAL '1 month'))`);
       params.push(today);
@@ -213,7 +223,7 @@ const listBatches = async (req, res) => {
       break;
     case 'expired':
       conditions.push('b.is_active = TRUE');
-      conditions.push('b.current_quantity > 0');
+      if (!includeEmpty) conditions.push('b.current_quantity > 0');
       conditions.push(`b.expiry_date < $${paramIdx}::date`);
       params.push(today);
       paramIdx++;
@@ -226,15 +236,11 @@ const listBatches = async (req, res) => {
       conditions.push('b.is_active = FALSE');
       break;
     case 'all':
-      if (!includeEmpty) {
-        conditions.push('b.current_quantity > 0');
-      }
+      // Explicit all includes inactive and depleted lots.
       break;
     default:
       conditions.push('b.is_active = TRUE');
-      if (!includeEmpty) {
-        conditions.push('b.current_quantity > 0');
-      }
+      if (!includeEmpty) conditions.push('b.current_quantity > 0');
       break;
   }
 
@@ -282,7 +288,7 @@ const listBatches = async (req, res) => {
 };
 
 /**
- * List batches approaching expiry (7-month return window by default).
+ * List batches approaching expiry (configured return window by default).
  * GET /api/batches/expiring
  * Accessible to Admin and Pharmacist.
  * Must be mounted BEFORE GET /api/batches/:id.
@@ -292,9 +298,11 @@ const listExpiringBatches = async (req, res) => {
     months = config.business.expiryWindowMonths,
     supplier_id,
     include_expired,
+    include_empty,
     group_by
   } = req.query;
 
+  const { pageNum, limitNum, offset } = listPagination(req.query);
   const monthsStr = String(months).trim();
   if (!/^\d+$/.test(monthsStr)) {
     throw new ValidationError('months must be a positive integer between 1 and 36.', [
@@ -308,6 +316,7 @@ const listExpiringBatches = async (req, res) => {
     ]);
   }
 
+  const includeEmpty = parseBooleanQuery(include_empty, 'include_empty', false);
   const includeExpired = parseBooleanQuery(include_expired, 'include_expired', false);
 
   const normalizedGroupBy = group_by !== undefined ? String(group_by).trim().toLowerCase() : 'none';
@@ -321,10 +330,10 @@ const listExpiringBatches = async (req, res) => {
   const params = [today, monthsAhead];
   const conditions = [
     'b.is_active = TRUE',
-    'b.current_quantity > 0',
     "b.expiry_date <= ($1::date + ($2::int * INTERVAL '1 month'))"
   ];
 
+  if (!includeEmpty) conditions.push('b.current_quantity > 0');
   if (!includeExpired) {
     conditions.push('b.expiry_date >= $1::date');
   }
@@ -348,10 +357,11 @@ const listExpiringBatches = async (req, res) => {
     JOIN suppliers s ON b.supplier_id = s.id
     WHERE ${conditions.join(' AND ')}
     ORDER BY b.expiry_date ASC, b.id ASC
+    LIMIT $${params.length + 1} OFFSET $${params.length + 2}
   `;
 
-  const result = await db.query(dataQuery, params);
-  const rows = result.rows;
+  const result = await db.query(dataQuery, [...params, limitNum + 1, offset]);
+  const rows = result.rows.slice(0, limitNum);
 
   const totalUnits = rows.reduce((sum, r) => sum + Number(r.current_quantity || 0), 0);
   const totalReturnValue = Number(
@@ -359,7 +369,11 @@ const listExpiringBatches = async (req, res) => {
   );
 
   const meta = {
+    page: pageNum,
+    limit: limitNum,
+    has_next: result.rows.length > limitNum,
     months: monthsAhead,
+    include_empty: includeEmpty,
     include_expired: includeExpired,
     group_by: normalizedGroupBy === 'supplier' ? 'supplier' : null,
     total_batches: rows.length,
@@ -465,10 +479,11 @@ const createBatch = async (req, res) => {
 
   // Validate medicine_id
   let parsedMedicineId = null;
-  if (medicine_id === undefined || medicine_id === null || !/^\d+$/.test(String(medicine_id).trim())) {
+  const medicineIdText = toStrictNumericString(medicine_id);
+  if (!/^\d+$/.test(medicineIdText)) {
     errors.push({ field: 'medicine_id', message: 'Valid medicine_id is required.' });
   } else {
-    parsedMedicineId = Number(String(medicine_id).trim());
+    parsedMedicineId = Number(medicineIdText);
     if (!Number.isSafeInteger(parsedMedicineId) || parsedMedicineId <= 0 || parsedMedicineId > MAX_INT) {
       errors.push({ field: 'medicine_id', message: 'medicine_id must be a positive integer.' });
     }
@@ -476,10 +491,11 @@ const createBatch = async (req, res) => {
 
   // Validate supplier_id
   let parsedSupplierId = null;
-  if (supplier_id === undefined || supplier_id === null || !/^\d+$/.test(String(supplier_id).trim())) {
+  const supplierIdText = toStrictNumericString(supplier_id);
+  if (!/^\d+$/.test(supplierIdText)) {
     errors.push({ field: 'supplier_id', message: 'Valid supplier_id is required.' });
   } else {
-    parsedSupplierId = Number(String(supplier_id).trim());
+    parsedSupplierId = Number(supplierIdText);
     if (!Number.isSafeInteger(parsedSupplierId) || parsedSupplierId <= 0 || parsedSupplierId > MAX_INT) {
       errors.push({ field: 'supplier_id', message: 'supplier_id must be a positive integer.' });
     }
@@ -495,14 +511,11 @@ const createBatch = async (req, res) => {
 
   // Validate initial_quantity
   let parsedQuantity = null;
-  if (
-    initial_quantity === undefined ||
-    initial_quantity === null ||
-    !/^-?\d+$/.test(String(initial_quantity).trim())
-  ) {
+  const quantityText = toStrictNumericString(initial_quantity);
+  if (!/^-?\d+$/.test(quantityText)) {
     errors.push({ field: 'initial_quantity', message: 'Quantity must be a positive integer.' });
   } else {
-    parsedQuantity = Number(String(initial_quantity).trim());
+    parsedQuantity = Number(quantityText);
     if (!Number.isSafeInteger(parsedQuantity) || parsedQuantity <= 0 || parsedQuantity > MAX_INT) {
       errors.push({ field: 'initial_quantity', message: 'Quantity must be greater than zero.' });
     }
@@ -627,6 +640,8 @@ const createBatch = async (req, res) => {
 
     const insertResult = await client.query(insertQuery, values);
     created = insertResult.rows[0];
+    // Reconcile this receipt atomically using the scheduled engine's rules.
+    await alertService.generateExpiryAlertsForBatches(config.business.expiryWindowMonths, [created.id], client);
     await client.query('COMMIT');
     transactionStarted = false;
   } catch (error) {

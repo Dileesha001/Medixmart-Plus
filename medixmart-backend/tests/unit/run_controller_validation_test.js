@@ -91,6 +91,8 @@ async function run() {
   await rejectsValidation(medicineController.updateMedicine({ params: { id: '9' }, body: { strength: 100 } }, response()));
 
   calls.length = 0;
+  await rejectsValidation(medicineController.updateMedicine({ params: { id: '9' }, body: { is_active: 'all' } }, response()));
+  await rejectsValidation(medicineController.updateMedicine({ params: { id: '9' }, body: { dosage_form: ['Tablet'] } }, response()));
   const updateRes = response();
   await medicineController.updateMedicine({ params: { id: '9' }, body: { is_active: 'false', cost_price: '7.25', reorder_level: '0' } }, updateRes);
   assert.strictEqual(calls[0].params[0], 9);
@@ -103,7 +105,9 @@ async function run() {
   const invalidPagination = [
     { page: '2abc' }, { limit: '10abc' }, { page: '-2' },
     { limit: '-10' }, { page: '1.5' }, { limit: '2.5' },
-    { page: [2] }, { limit: {} }, { page: true }, { limit: null }
+    { page: [2] }, { limit: {} }, { page: true }, { limit: null },
+    { page: '2147483648' }, { limit: '2147483648' },
+    { page: '9007199254740992' }, { limit: '9007199254740992' }
   ];
   for (const query of invalidPagination) {
     const before = calls.length;
@@ -135,19 +139,88 @@ async function run() {
   assert.strictEqual(calls.at(-1).params[1], 100);
   assert.strictEqual(cappedMedicineRes.body.meta.limit, 100);
 
-  for (const is_active of ['False', 'yes', '0', 'falsey', 0, null]) {
+  calls.length = 0;
+  const maxMedicineOffsetRes = response();
+  await medicineController.listMedicines(
+    { query: { page: '21474837', limit: '100' } },
+    maxMedicineOffsetRes
+  );
+  assert.strictEqual(maxMedicineOffsetRes.statusCode, 200);
+  assert.deepStrictEqual(calls.at(-1).params, ['2026-01-01', 100, 2147483600]);
+
+  calls.length = 0;
+  await rejectsValidation(medicineController.listMedicines(
+    { query: { page: '21474838', limit: '100' } },
+    response()
+  ));
+  assert.strictEqual(calls.length, 0, 'Offset above MAX_INT must be rejected before database queries');
+
+  const medicineSortCases = [
+    ['name', 'm.name'],
+    ['selling_price', 'm.selling_price'],
+    ['reorder_level', 'm.reorder_level'],
+    ['created_at', 'm.created_at'],
+    ['id', 'm.id']
+  ];
+  for (const [sortBy, expectedColumn] of medicineSortCases) {
+    calls.length = 0;
+    await medicineController.listMedicines(
+      { query: { sortBy, sortOrder: 'desc' } },
+      response()
+    );
+    const dataQuery = calls.find((call) => call.sql.includes('LEFT JOIN LATERAL'));
+    assert.ok(dataQuery.sql.indexOf('LIMIT') < dataQuery.sql.indexOf('LEFT JOIN LATERAL'));
+    assert.match(dataQuery.sql, /WHERE b\.medicine_id = m\.id/);
+    assert.ok(dataQuery.sql.includes(`ORDER BY ${expectedColumn} DESC`));
+  }
+
+  for (const sortBy of ['constructor', 'toString', '__proto__']) {
+    calls.length = 0;
+    await medicineController.listMedicines({ query: { sortBy } }, response());
+    const dataQuery = calls.find((call) => call.sql.includes('LEFT JOIN LATERAL'));
+    assert.ok(dataQuery.sql.includes('ORDER BY m.name ASC'));
+  }
+
+  for (const [is_active, expectedCondition] of [
+    ['true', 'm.is_active = TRUE'],
+    ['false', 'm.is_active = FALSE'],
+    ['all', null], ['ALL', null], ['False', 'm.is_active = FALSE'], ['TrUe', 'm.is_active = TRUE']
+  ]) {
+    calls.length = 0;
+    const medicineStatusRes = response();
+    await medicineController.listMedicines({ query: { is_active } }, medicineStatusRes);
+    assert.strictEqual(medicineStatusRes.statusCode, 200);
+    const countQuery = calls.find((call) => call.sql.includes('COUNT(*) AS total'));
+    const dataQuery = calls.find((call) => call.sql.includes('LEFT JOIN LATERAL'));
+    assert.ok(countQuery && dataQuery, 'Both medicine list queries should execute');
+    if (expectedCondition) {
+      assert.ok(countQuery.sql.includes(expectedCondition));
+      assert.ok(dataQuery.sql.includes(expectedCondition));
+    } else {
+      assert.ok(!countQuery.sql.includes('m.is_active = TRUE'));
+      assert.ok(!countQuery.sql.includes('m.is_active = FALSE'));
+      assert.ok(!dataQuery.sql.includes('m.is_active = TRUE'));
+      assert.ok(!dataQuery.sql.includes('m.is_active = FALSE'));
+    }
+  }
+
+  for (const is_active of ['yes', '0', 'falsey', 0, null]) {
     const before = calls.length;
     await rejectsValidation(medicineController.listMedicines({ query: { is_active } }, response()));
     assert.strictEqual(calls.length, before, 'Invalid is_active must be rejected before database queries');
   }
 
   calls.length = 0;
+  for (const query of [{ search: ['a', 'b'] }, { sortOrder: ['asc', 'desc'] }, { is_active: ['all'] }, { sortBy: {} }]) {
+    await rejectsValidation(medicineController.listMedicines({ query }, response()));
+  }
+  assert.strictEqual(calls.length, 0);
   const createRes = response();
   await medicineController.createMedicine({ body: {
     category_id: '2', name: '  Test medicine  ', generic_name: 'Generic', brand: 'Brand',
-    dosage_form: 'Capsule', strength: '250 mg', selling_price: '10.25', cost_price: '5.50', reorder_level: '4'
+    dosage_form: '   ', strength: '250 mg', selling_price: '10.25', cost_price: '5.50', reorder_level: '4'
   } }, createRes);
-  assert.deepStrictEqual(calls[1].params, [2, 'Test medicine', 'Generic', 'Brand', 'Capsule', '250 mg', 10.25, 5.5, 4]);
+  assert.deepStrictEqual(calls[1].params, [2, 'Test medicine', 'Generic', 'Brand', 'Tablet', '250 mg', 10.25, 5.5, 4]);
   assert.strictEqual(createRes.statusCode, 201);
   console.log('[PASS] Medicine pagination is strict, defaults and cap are preserved, and create parameters map correctly');
 
@@ -190,8 +263,12 @@ async function run() {
   await alertController.listAlerts({ query: { page: '21474837', limit: '100' } }, maxValidOffsetRes);
   assert.strictEqual(alertCalls.at(-1).filters.offset, 2147483600);
   assert.strictEqual(maxValidOffsetRes.body.meta.page, 21474837);
-  await alertController.runExpiryEngine({ body: { months_ahead: '7' } }, response());
+  const expiryResponse = response();
+  await alertController.runExpiryEngine({ body: { months_ahead: '7' } }, expiryResponse);
   assert.strictEqual(alertCalls.at(-1).months, 7);
+  assert.strictEqual(expiryResponse.statusCode, 200);
+  assert.strictEqual(expiryResponse.body.success, true);
+  assert.deepStrictEqual(expiryResponse.body.data.stats, { expired_alerts_created: 0, warning_alerts_created: 0, alerts_auto_resolved: 0 });
   console.log('[PASS] Alert IDs, filters, and expiry-window values are strictly validated');
 }
 

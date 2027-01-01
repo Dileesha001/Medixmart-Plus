@@ -33,6 +33,22 @@ try {
   throw new Error(`[FATAL] Invalid TIMEZONE value '${businessTimezone}'. Use a valid IANA timezone.`);
 }
 
+const expiryWindowRaw = process.env.EXPIRY_WINDOW_MONTHS;
+let expiryWindowMonths = 7;
+if (expiryWindowRaw !== undefined) {
+  const normalizedExpiryWindow = expiryWindowRaw.trim();
+  const parsedExpiryWindow = Number(normalizedExpiryWindow);
+  if (
+    !/^\d+$/.test(normalizedExpiryWindow) ||
+    !Number.isSafeInteger(parsedExpiryWindow) ||
+    parsedExpiryWindow < 1 ||
+    parsedExpiryWindow > 36
+  ) {
+    throw new Error('[FATAL] EXPIRY_WINDOW_MONTHS must be an integer between 1 and 36.');
+  }
+  expiryWindowMonths = parsedExpiryWindow;
+}
+
 const config = {
   env: process.env.NODE_ENV || 'development',
   isProduction: process.env.NODE_ENV === 'production',
@@ -61,7 +77,7 @@ const config = {
   
   business: {
     timezone: businessTimezone,
-    expiryWindowMonths: parseInt(process.env.EXPIRY_WINDOW_MONTHS, 10) || 7
+    expiryWindowMonths
   },
   
   jobs: {

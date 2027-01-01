@@ -10,7 +10,13 @@ const optInValue = process.env.INTEGRATION_TEST_OPT_IN;
 const launchedPath = process.argv[1] ? path.resolve(process.argv[1]).toLowerCase() : '';
 const integrationDirectory = `${path.resolve(__dirname, '../../tests/integration')}${path.sep}`.toLowerCase();
 const isIntegrationScript = launchedPath.startsWith(integrationDirectory);
-const isTestProcess = isIntegrationScript || process.env.NODE_ENV === 'test' || process.env.NODE_TEST_CONTEXT !== undefined;
+// These dev suites own their DB_* contract (temporary tables or a guarded empty postest DB).
+const devSuite = [
+  'customer_birthday.test.js', 'health.test.js', 'run_reports_test.js'
+].some(name => launchedPath === path.join(integrationDirectory, name));
+const posSuite = launchedPath === path.join(integrationDirectory, 'customer_credit_checkout.test.js')
+  && process.env.POS_CREDIT_TEST === '1' && /^postest_[0-9a-f]{10}$/.test(config.db.database);
+const isTestProcess = isIntegrationScript && !devSuite && !posSuite;
 const integrationMode = optInValue === '1';
 
 if ((optInValue !== undefined && optInValue !== '1') || (isTestProcess && !integrationMode)) {
@@ -73,9 +79,19 @@ const pool = new Pool({
   options: `-c timezone=${config.business.timezone}`
 });
 
-// Do not include driver errors here: they may contain host or address details.
-pool.on('error', () => {
-  console.error('[DB] Unexpected database pool error.');
+if (!integrationMode && !devSuite && !posSuite &&
+    (process.env.NODE_ENV === 'test' || process.env.NODE_TEST_CONTEXT !== undefined)) {
+  // Allow test modules to import configuration without opening an unapproved connection.
+  pool.connect = () => {
+    throw new Error('[DB] Test database access requires explicit integration opt-in.');
+  };
+}
+
+// Only log bounded codes and local context. Driver messages can contain credentials or addresses.
+pool.on('error', (error) => {
+  const code = typeof error?.code === 'string' && /^(?:[0-9A-Z]{5}|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|EHOSTUNREACH|EAI_AGAIN)$/.test(error.code)
+    ? error.code : 'UNKNOWN';
+  console.error('[DB] Unexpected database pool error.', { code, action: 'idle connection' });
 });
 
 let closePoolPromise;
@@ -155,7 +171,7 @@ const testConnection = async () => {
   } catch (err) {
     return {
       ok: false,
-      error: integrationMode ? 'Integration database verification failed.' : err.message
+      error: integrationMode ? 'Integration database verification failed.' : 'Database connection failed.'
     };
   }
 };

@@ -67,11 +67,8 @@ const generateExpiryAlerts = async (monthsAhead) => {
   return result.rows[0];
 };
 
-/**
- * Internal fixture-scoped expiry calculation. An empty ID array is a safe no-op;
- * this method is not used by the production admin endpoint.
- */
-const generateExpiryAlertsForBatches = async (monthsAhead, batchIds) => {
+// Reconcile only the selected batches. Empty lists are a no-op.
+const generateExpiryAlertsForBatches = async (monthsAhead, batchIds, client = db) => {
   const windowMonths = validateExpiryWindow(monthsAhead);
   if (!Array.isArray(batchIds)) {
     throw new ValidationError('batch_ids must be an array of positive integer IDs.', [
@@ -84,7 +81,7 @@ const generateExpiryAlertsForBatches = async (monthsAhead, batchIds) => {
     return { expired_alerts_created: 0, warning_alerts_created: 0, alerts_auto_resolved: 0 };
   }
 
-  const result = await db.query(
+  const result = await client.query(
     'SELECT * FROM generate_expiry_alerts_for_batches($1, $2::int[])',
     [windowMonths, parsedBatchIds]
   );

@@ -32,9 +32,9 @@ The Inventory and Batch Management subsystem replaces manual notebook stock trac
 3. **Medicine Catalogue Management** (`/api/medicines`) with search, category filtering, calculated available stock, reorder levels, duplicate checks, and soft deactivation.
 4. **Supplier Management** (`/api/suppliers`) for tracking vendors who supply medicine deliveries.
 5. **Batch Tracking & Stock Intake** (`/api/batches`) storing each delivery as an independent batch with its own supplier, batch number, received date, expiry date, quantities, and prices—supporting **FEFO** (First Expired, First Out) allocation.
-6. **Expiry & Low-Stock Alert Feeds** (`/api/alerts`) supporting the pharmacy's **7-month supplier return window**, expired stock quarantine warnings, low-stock replenishment alerts, and dashboard KPI summaries.
+6. **Expiry & Low-Stock Alert Feeds** (`/api/alerts`) supporting the configured supplier return window (7 months by default), expired stock quarantine warnings, low-stock replenishment alerts, and dashboard KPI summaries.
 7. **Supplier Return Candidate View & Return Workflow** (`/api/batches/expiring?months=7`) listing near-expiry/returnable stock grouped by supplier (and optional transactional return submission if confirmed in scope).
-8. **Legacy Inventory CSV Data Import** (`scripts/data-import/`) developed jointly with Member 4 for Week 8 deployment.
+8. **Opening-Stock CSV Import** (`scripts/data-import/`) is an operator-run local tool using direct database access; it has no HTTP or Flutter import flow.
 
 **Out of Scope for Member 3:**
 - User authentication, JWT lifecycle, RBAC middleware, and automated backups (Member 1).
@@ -50,7 +50,7 @@ The Inventory and Batch Management subsystem replaces manual notebook stock trac
 | **API** | Application Programming Interface (JSON over HTTP REST endpoints). |
 | **Batch** | A distinct delivery lot of a single medicine from a supplier, with its own `batch_number`, `received_date`, `expiry_date`, quantities, and unit prices. |
 | **FEFO** | **First Expired, First Out** — dispensing eligible stock starting with the earliest `expiry_date` (`ORDER BY expiry_date ASC, id ASC`). *(Note: The original Blueprint calls this "FIFO", while the repository convention formally uses "FEFO".)* |
-| **7-Month Return Window** | The community partner's operational rule allowing near-expiry stock to be returned to suppliers approximately 7 months before expiration. |
+| **Expiry Window** | The configurable period used to identify near-expiry stock for alerts and return candidates. It defaults to 7 months and supports configured values from 1 through 36 months. |
 | **Available Stock** | Sum of `current_quantity` across all batches for a medicine where `is_active = TRUE`, `current_quantity > 0`, and `expiry_date >= CURRENT_DATE` (in `Asia/Colombo`). |
 | **Soft Deactivation** | Setting `is_active = FALSE` instead of executing SQL `DELETE`, preserving historical `sales` and `sale_items` foreign-key integrity. |
 | **Idempotent Alert Job** | A repeatable operation that does not create duplicate unresolved alerts for the same batch or medicine condition. |
@@ -147,17 +147,17 @@ Before writing new code, Member 3 should note what **already exists** in `Medixm
 | Categories & Medicines Schema | `src/sql/02_create_inventory_tables.sql` | Done | Verify `UNIQUE (name, strength)` NULL edge case |
 | Harmonized Core Schema (`suppliers`, `batches`, `sales`, `sale_items`, `customers`, `credit_payments`, `alerts`) | `src/sql/04_create_harmonized_core_schema.sql` | Done | Reuse as baseline; add optional `supplier_returns` / `stock_adjustments` as `06_*.sql` if approved |
 | Expiry Alert SQL Function & Cron | `src/sql/05_create_expiry_alert_function.sql`, `src/jobs/expiryJob.js` | Done (M1) | Coordinate low-stock trigger/helper & expiry boundary verification |
-| Categories API | `src/routes/category.routes.js`, `src/controllers/category.controller.js` | Done | Add duplicate-name friendly check (already handled by PG unique? verify error message) |
-| Medicines API | `src/routes/medicine.routes.js`, `src/controllers/medicine.controller.js` | Partial | **Add computed `available_stock` & `earliest_expiry_date`**, support `?q=` alias alongside `?search=`, verify duplicate rule & reactivate/include-inactive handling |
-| Alerts API & Service | `src/routes/alert.routes.js`, `src/controllers/alert.controller.js`, `src/services/alert.service.js` | Partial | **Add `medicine_name` / `batch_number` / `supplier_name` / `expiry_date` context** via joins; add `is_read`/acknowledge or align Flutter with `is_resolved` + `PATCH /:id/resolve` |
+| Categories API | `src/routes/category.routes.js`, `src/controllers/category.controller.js` | Implemented | List, detail, and administrative creation; category update remains optional if the UI requires it |
+| Medicines API | `src/routes/medicine.routes.js`, `src/controllers/medicine.controller.js` | Implemented | CRUD, search, validation, stock availability, earliest eligible batch/date, and expired-stock hold fields are implemented |
+| Alerts API & Service | `src/routes/alert.routes.js`, `src/controllers/alert.controller.js`, `src/services/alert.service.js` | Implemented | Filtering, pagination, inventory context, summaries, resolution, and on-demand expiry generation are implemented |
 | Synthetic Seed Data | *(missing)* | **Missing** | Create `src/sql/seeds/seed_dummy_data.sql` (and/or JS runner) |
-| Suppliers API | *(missing)* | **Missing** | Build `supplier.routes.js`, `supplier.controller.js` (+ optional `supplier.service.js`) |
-| Batches API & FEFO Query | *(missing)* | **Missing** | Build `batch.routes.js`, `batch.controller.js`, `batch.service.js` including `GET /api/batches/expiring?months=7` |
-| Low-Stock Alert Engine | *(missing)* | **Missing** | Coordinate with M1/M4: trigger or shared service called after sales, receipts, returns, and adjustments |
-| Supplier Returns API/Table | *(missing)* | **Missing** | Confirm scope; if approved add `06_create_supplier_returns.sql` + transactional `POST /api/batches/:id/return` |
-| Flutter Alerts Screen | `lib/screens/alerts/` | **Missing** | Build models, service, provider, and responsive Alerts screen reusing `AlertFeedItem` & `StatusBadge` |
-| Flutter Supplier Return Screen | `lib/screens/stock/` | **Missing** | Build responsive Supplier Return screen grouped/filtered by supplier |
-| Legacy Data Import Script | `scripts/data-import/` | **Missing** | Build CSV validator, dry-run reporter, and importer with Member 4 |
+| Suppliers API | `src/routes/supplier.routes.js`, `src/controllers/supplier.controller.js` | Implemented | List/search, detail, create/update, role restrictions, and soft deactivation |
+| Batches API & FEFO Query | `src/routes/batch.routes.js`, `src/controllers/batch.controller.js`, `src/services/sale.service.js` | Implemented | Batch intake/list/detail, expiring candidates, and FEFO allocation are implemented |
+| Low-Stock Alert Engine | `src/sql/06_create_low_stock_alert_function.sql`, batch trigger, `src/services/sale.service.js` | Implemented | Database reconciliation runs on batch changes; sale allocation calls the existing low-stock check |
+| Supplier Returns API/Table | *(not implemented)* | Scope decision pending | Return-candidate listing exists; actual return recording requires stakeholder approval before schema/API work |
+| Flutter Alerts Screen | `lib/screens/alerts/alerts_screen.dart` | Implemented | Alert filtering, summaries, resolving, and expiry check actions are present |
+| Flutter Supplier Return Screen | `lib/screens/stock/` | Not implemented | No supplier-return candidate screen exists; build only if this UI remains in accepted scope |
+| Opening-Stock CSV Import Tool | `scripts/data-import/` | Implemented as a local operator tool | Maintain the template, validation, idempotency, and test coverage. This is direct database access, not an HTTP API or Flutter feature. |
 
 ---
 
@@ -166,16 +166,17 @@ Before writing new code, Member 3 should note what **already exists** in `Medixm
 ### 4.1 Category Management (`FR-CAT`)
 - **FR-CAT-01 (List Categories — Proposal FR02):** Authenticated `admin` and `pharmacist` users shall retrieve all categories sorted alphabetically (`GET /api/categories`).
 - **FR-CAT-02 (Get Category Details):** Authenticated users shall retrieve a single category by `id` (`GET /api/categories/:id`), returning `404` if not found.
-- **FR-CAT-03 (Create Category):** `admin` users shall create a category with a required unique `name` and optional `description` (`POST /api/categories`). Missing/blank names return `422 VALIDATION_ERROR`; duplicate names (case-insensitive trimmed check) return `409 DUPLICATE_ENTRY`.
+- **FR-CAT-03 (Create Category):** `admin` users shall create a category with a required unique `name` and optional `description` (`POST /api/categories`). Missing/blank names return `400 VALIDATION_ERROR`; duplicate names (case-insensitive trimmed check) return `409 DUPLICATE_ENTRY`.
 - **FR-CAT-04 (Optional Update Category):** If required by UI, `admin` users may update a category's name/description (`PUT /api/categories/:id`) with uniqueness validation.
 
 ### 4.2 Medicine Catalogue Management (`FR-MED`)
-- **FR-MED-01 (List & Search Medicines — Proposal FR02):** Authenticated users shall list medicines with pagination (`page`, `limit`), sorting (`sortBy` whitelist, `sortOrder`), category filter (`category_id`), active filter (`is_active`, default `true`), and case-insensitive partial search matching `name`, `generic_name`, or `brand` (`GET /api/medicines?search=...` or alias `?q=...`).
+- **FR-MED-01 (List & Search Medicines — Proposal FR02):** Authenticated users shall list medicines with pagination (`page`, `limit`), sorting (`sortBy` whitelist, `sortOrder`), category filter (`category_id`), case-insensitive active filter (`is_active=true|false|all`, default `true`), and case-insensitive partial search matching `name`, `generic_name`, or `brand` (`GET /api/medicines?search=...` or alias `?q=...`).
 - **FR-MED-02 (Calculated Available Stock):** Each medicine returned by `GET /api/medicines` and `GET /api/medicines/:id` shall include server-calculated fields aggregated from `batches`:
   - `available_stock`: `COALESCE(SUM(current_quantity), 0)` where `is_active = TRUE`, `current_quantity > 0`, and `expiry_date >= CURRENT_DATE`.
-  - `total_stock_all_active`: optional breakdown including expired active batches (for inventory auditing).
-  - `earliest_expiry_date`: `MIN(expiry_date)` among eligible available batches (`null` if none).
-  - `is_low_stock`: boolean (`available_stock <= reorder_level`).
+  - `earliest_batch_number`: the batch number for the eligible batch with the earliest expiry date (`null` if none).
+  - `earliest_expiry_date`: that eligible batch's expiry date as `YYYY-MM-DD` (`null` if none).
+  - `is_expired_hold`: boolean; true when positive-quantity expired active stock exists and no eligible available stock remains.
+  The current API does not return `total_stock_all_active` or `is_low_stock`.
 - **FR-MED-03 (Get Medicine by ID):** Returns full medicine details plus computed stock summary (`404` if not found).
 - **FR-MED-04 (Create Medicine):** `admin` users shall add a medicine with required `name`, valid existing `category_id`, non-negative `selling_price`, optional `generic_name`, `brand`, `dosage_form` (default `'Tablet'`), `strength`, non-negative `cost_price` (default `0.00`), and non-negative integer `reorder_level` (default `10`). Duplicate `(LOWER(name), COALESCE(LOWER(strength), ''))` returns `409 DUPLICATE_ENTRY`.
 - **FR-MED-05 (Update Medicine):** `admin` users shall update medicine fields, validating category existence and numeric bounds while preventing duplicate conflicts.
@@ -183,44 +184,40 @@ Before writing new code, Member 3 should note what **already exists** in `Medixm
 
 ### 4.3 Supplier Management (`FR-SUP`)
 - **FR-SUP-01 (List & Search Suppliers — Proposal FR13):** Authenticated users shall list suppliers with pagination, `is_active` filter (default `true`), and case-insensitive search across `name`, `contact_person`, `phone`, and `email` (`GET /api/suppliers`).
-- **FR-SUP-02 (Get Supplier Details):** Returns supplier details plus optional summary counts (active batches supplied, near-expiry batches eligible for return).
+- **FR-SUP-02 (Get Supplier Details):** Returns supplier contact details and active status by ID.
 - **FR-SUP-03 (Create Supplier):** `admin` users shall create a supplier with required `name` and valid `phone`; optional `contact_person`, `email`, and `address`.
 - **FR-SUP-04 (Update Supplier):** `admin` users shall update supplier details and contact info (`PUT /api/suppliers/:id`), returning `404` if missing.
 - **FR-SUP-05 (Soft Deactivate Supplier):** `admin` users shall deactivate a supplier (`PATCH /api/suppliers/:id/deactivate`) setting `is_active = FALSE` without breaking foreign keys in `batches`.
 
 ### 4.4 Batch Tracking & Stock Intake (`FR-BAT`)
-- **FR-BAT-01 (List Batches with FEFO Ordering — Proposal FR04, FR05):** Authenticated users shall list batches (`GET /api/batches`) supporting filters: `medicine_id`, `supplier_id`, `status` (`available` | `expiring_soon` | `expired` | `depleted` | `inactive` | `all`), `include_empty` (boolean), and pagination. Default ordering for eligible stock shall be **FEFO**: `ORDER BY b.expiry_date ASC, b.id ASC`.
+- **FR-BAT-01 (List Batches with FEFO Ordering — Proposal FR04, FR05):** Authenticated users shall list batches (`GET /api/batches`) supporting filters: `medicine_id`, `supplier_id`, `status` (`available` | `expiring_soon` | `expired` | `depleted` | `inactive` | `all`), `include_empty` (boolean), and pagination. Default and date-filtered lists exclude zero quantities unless `include_empty=true`. Explicit `all` includes every batch. The depleted and inactive filters override quantity defaults. Results follow **FEFO**: `ORDER BY b.expiry_date ASC, b.id ASC`.
 - **FR-BAT-02 (Receive New Stock Batch — Proposal FR03, FR04, FR05):** `admin` and `pharmacist` users shall record a new delivery batch (`POST /api/batches`) with:
   - `medicine_id` (must exist and have `is_active = TRUE`)
   - `supplier_id` (must exist and have `is_active = TRUE`)
   - `batch_number` (required non-empty string, unique per `medicine_id`)
   - `initial_quantity` (required integer `> 0`; initializes `current_quantity = initial_quantity`)
   - `purchase_price` (required decimal `>= 0`)
-  - `selling_price` (optional decimal `>= 0`; defaults to the medicine's current `selling_price` if omitted)
-  - `received_date` (date `YYYY-MM-DD`, defaults to current local date in `Asia/Colombo`, must not be in the future beyond business tolerance if restricted)
-  - `expiry_date` (required date `YYYY-MM-DD`, must be **strictly in the future** `> CURRENT_DATE` or per agreed intake rule `>= CURRENT_DATE` — reject past dates with `422 VALIDATION_ERROR`)
+  - `selling_price` (required decimal `>= 0`)
+  - `received_date` (required date `YYYY-MM-DD`, must not be after the current business date in the configured timezone)
+  - `expiry_date` (required date `YYYY-MM-DD`, must be strictly after the current business date)
   - Duplicate `(medicine_id, batch_number)` returns `409 DUPLICATE_ENTRY` so separate deliveries with different expiry dates remain distinct rows.
-- **FR-BAT-03 (Receipt Response & Alert Recheck):** Upon successful creation inside a database transaction, `POST /api/batches` shall:
-  1. Insert the batch row.
-  2. Recheck and auto-resolve any active `low_stock` alert for that `medicine_id` if `available_stock > reorder_level`.
-  3. Trigger an expiry alert check if the received batch is already within the 7-month return window.
-  4. Return the saved batch record plus the medicine's updated `available_stock`.
+- **FR-BAT-03 (Transactional Receipt & Response):** `POST /api/batches` validates active medicine and supplier records and inserts the batch using one database transaction. The controller locks the medicine and then the supplier until commit. The inserted batch initializes `current_quantity` from `initial_quantity`; the existing database trigger performs low-stock reconciliation. Before commit the expiry engine reconciles this batch using the configured window. The scheduled job and admin endpoint reconcile the full catalog. Any failure rolls back the receipt and alerts together. A successful request returns the created batch record directly in `data` with date fields formatted as `YYYY-MM-DD`.
 - **FR-BAT-04 (Get Batch Detail):** Authenticated users shall retrieve a single batch with joined medicine and supplier details (`GET /api/batches/:id`).
-- **FR-BAT-05 (Expiring / Return-Candidate Batches — Proposal FR08–FR10):** Authenticated users shall retrieve active batches with `current_quantity > 0` expiring within the next `months` (default `7`, query param `?months=7`, optional `?supplier_id=`, optional `?include_expired=true`, optional `?group_by=supplier`) via `GET /api/batches/expiring`. Each entry shall include `batch_id`, `batch_number`, `medicine_id`, `medicine_name`, `strength`, `supplier_id`, `supplier_name`, `supplier_phone`, `expiry_date`, `days_to_expiry`, `current_quantity`, `purchase_price`, `estimated_return_value` (`current_quantity * purchase_price`), and `expiry_status` (`expired` | `expiring_soon`).
+- **FR-BAT-05 (Expiring / Return-Candidate Batches — Proposal FR08–FR10):** Authenticated users shall retrieve active batches with positive stock by default expiring within the next `months` via `GET /api/batches/expiring`. The default is the configured expiry window (7 months by default); an explicit `months` override must be an integer from 1 through 36. Filters include `supplier_id`, `include_expired` and `include_empty`. FEFO pagination defaults to page 1 and limit 20 (maximum 100). Check `meta.has_next` for more rows. Totals and groups apply to the current page only. `group_by=supplier` returns supplier-grouped results. Each entry includes batch, medicine, supplier, date, quantity, price, estimated return value, and expiry status fields.
 - **FR-BAT-06 (Optional: Audited Stock Adjustment):** If approved in scope, `admin` users shall adjust a batch's `current_quantity` (`POST /api/batches/:id/adjust`) with a signed `quantity_delta` (or target count), mandatory `reason` (`damaged` | `lost` | `count_correction` | `opening_fix`), and `notes`. Must execute in a transaction with `FOR UPDATE` row lock, enforce `current_quantity >= 0`, write to `stock_adjustments`, and recheck low-stock/expiry alerts. Silent un-audited edits to `current_quantity` are prohibited.
 
 ### 4.5 Alerts Management (`FR-ALT`)
 - **FR-ALT-01 (List Alerts with Inventory Context — Proposal FR09–FR12):** Authenticated users shall retrieve alerts (`GET /api/alerts`) filtered by `alert_type` (`expiry_warning` | `expired` | `low_stock` | `credit_overdue` | `birthday`), `severity` (`info` | `warning` | `danger`), and `is_resolved` (`true` | `false`, default `false`). Responses shall be paginated and ordered by severity (`danger` → `warning` → `info`) then `created_at DESC` (or optional `sortBy=created_at`). Where `reference_table = 'batches'` or `'medicines'`, responses shall join contextual fields (`medicine_id`, `medicine_name`, `batch_number`, `expiry_date`, `current_quantity`, `supplier_name`).
 - **FR-ALT-02 (Alert Summary Counts — Proposal FR18):** Authenticated users shall retrieve aggregate unresolved counts (`GET /api/alerts/summary`): `total_active`, `danger_count`, `warning_count`, `info_count`, `expired_count`, `expiring_soon_count`, `low_stock_count` — used directly by Dashboard KPI cards and sidebar alert badges.
 - **FR-ALT-03 (Resolve / Acknowledge Alert):** Authenticated users shall mark an alert resolved (`PATCH /api/alerts/:id/resolve`), setting `is_resolved = TRUE` and `resolved_at = CURRENT_TIMESTAMP`. Returns `404` if alert ID does not exist.
-- **FR-ALT-04 (On-Demand Expiry Engine Run):** `admin` users shall trigger `generate_expiry_alerts(p_months_ahead)` via `POST /api/alerts/generate-expiry`, returning `{ expired_alerts_created, warning_alerts_created, alerts_auto_resolved }`.
-- **FR-ALT-05 (Low-Stock Alert Lifecycle — Proposal FR11, FR12):** Whenever stock changes (after a committed sale, supplier return, or stock adjustment), a shared DB trigger or service function shall compute the medicine's `available_stock`:
+- **FR-ALT-04 (On-Demand Expiry Engine Run):** `admin` users shall trigger `generate_expiry_alerts(p_months_ahead)` via `POST /api/alerts/generate-expiry`, returning `data.stats` containing the expired, warning and auto-resolved counts.
+- **FR-ALT-05 (Low-Stock Alert Lifecycle — Proposal FR11, FR12):** Whenever stock changes (after a committed sale, batch receipt, supplier return, or stock adjustment), the existing trigger/service path shall compute the medicine's `available_stock`:
   - If `available_stock <= reorder_level` and no unresolved `low_stock` alert exists for `reference_table = 'medicines'` and `reference_id = medicine.id`, insert one `low_stock` alert (`warning` if `> 0`, `danger` if `= 0`).
   - If a subsequent stock receipt brings `available_stock > reorder_level`, auto-resolve the active `low_stock` alert.
 - **FR-ALT-06 (Idempotency):** Repeated execution of expiry or low-stock checks must never produce duplicate unresolved alerts for the same batch or medicine.
 
 ### 4.6 Supplier Return Management (`FR-RET`)
-- **FR-RET-01 (View Return Candidates Grouped by Supplier):** Staff shall view return-eligible batches (`expiry_date` within 7 months and `current_quantity > 0`) on desktop (data table) and mobile (card list), filterable by supplier and expiry status (`Expiring ≤ 7M` vs `Expired`).
+- **FR-RET-01 (View Return Candidates Grouped by Supplier):** Staff shall be able to retrieve return-candidate batches (`current_quantity > 0`) within the configured expiry window, filter by supplier, and optionally group the response by supplier. Expired batches can be included using the existing endpoint option. The Flutter return-candidate screen remains unimplemented and is required only if retained in the accepted UI scope.
 - **FR-RET-02 (Optional: Submit Supplier Return — Scope Decision Required):** If approved by the pharmacy owner, `admin` users shall execute a supplier return (`POST /api/batches/:id/return`) specifying `return_quantity` (`> 0` and `<= current_quantity`), `return_date`, optional `reference_no`, and `notes`. The operation must:
   1. Run inside a single PostgreSQL transaction with `SELECT ... FROM batches WHERE id = $1 FOR UPDATE`.
   2. Insert a record into `supplier_returns` (supporting partial or full returns, with optional idempotency key to prevent double submission).
@@ -229,20 +226,43 @@ Before writing new code, Member 3 should note what **already exists** in `Medixm
   5. Preserve all original batch and historical `sale_items` records.
 - **FR-RET-03 (Scope Fallback Rule):** If actual return recording is **not** approved, the UI shall display the read-only return candidate list and export/print options without showing a misleading stock-mutating button.
 
-### 4.7 Legacy Data Import (`FR-MIG`)
-- **FR-MIG-01 (Template & Mapping):** Member 3 and Member 4 shall define a clean CSV template covering: `category_name`, `medicine_name`, `generic_name`, `brand`, `dosage_form`, `strength`, `supplier_name`, `supplier_phone`, `batch_number`, `quantity`, `purchase_price`, `selling_price`, `reorder_level`, `received_date`, `expiry_date`.
-- **FR-MIG-02 (Dry-Run Validation):** Import tool shall support `--dry-run` mode that validates every row (required fields, numeric checks, valid future/flagging expired dates, duplicate detection) and outputs an accepted/rejected-row report without mutating the database.
-- **FR-MIG-03 (Safe Idempotent Import & Reconciliation):** Import shall be runnable inside transactions on a backed-up database, avoid duplicate categories/suppliers/medicines/batches on re-run, and produce a reconciliation summary comparing row counts and total stock quantities against source sheets.
+### 4.7 Opening-Stock CSV Import (`FR-MIG`)
+- **FR-MIG-01 (Operator CSV Template & Mapping):** The existing opening-stock importer is `scripts/data-import/import.js`, supported by `csv.js` and `stock.js`. It is a local Node.js operator tool that connects directly to the PostgreSQL database configured by the backend. It does not expose an HTTP endpoint, use HTTP authentication/audit middleware, or provide a Flutter import screen. Its UTF-8 CSV template is `scripts/data-import/example.csv`; use one row per batch with these headers (they may be reordered, but every header must appear exactly once):
+
+  | Header | Meaning and validation |
+  | --- | --- |
+  | `category` | Required category name; matched by trimmed, case-insensitive name or created if missing. |
+  | `medicine_name` | Required medicine name; medicine identity is `medicine_name` plus `strength`. |
+  | `strength` | Required medicine strength; part of medicine identity. |
+  | `dosage_form` | Required; an existing matching medicine must have the same category and dosage form. |
+  | `supplier_name` | Required; must resolve uniquely by trimmed, case-insensitive name. |
+  | `supplier_phone` | Required; at least seven digits, and digits must match the resolved supplier, preserving leading zeroes in the CSV. |
+  | `batch_number` | Required, at most 50 characters; unique per medicine. |
+  | `initial_quantity` | Positive 32-bit integer representing units currently on hand at migration. It is not the original shipment quantity before past sales. |
+  | `purchase_price` | Required LKR unit price from `0` to `99,999,999.99`, with at most two decimal places. |
+  | `selling_price` | Required LKR unit price from `0` to `99,999,999.99`, with at most two decimal places. |
+  | `received_date` | Required `YYYY-MM-DD`; must be today or earlier in the configured business timezone. |
+  | `expiry_date` | Required `YYYY-MM-DD`; must be after today in the configured business timezone. |
+
+  Names and batch numbers are trimmed and matched case-insensitively. A UTF-8 BOM, quoted commas, escaped quotes, LF, CRLF, and mixed line endings are supported. Extra or missing headers are rejected; records with a wrong column count or embedded line breaks are reported as invalid.
+
+- **FR-MIG-02 (Preview, Validation & Error Reporting):** Running `node import.js FILE.csv` or `node import.js FILE.csv --dry-run` previews the file without committing database changes. It validates all rows, resolves existing masters, and reports per-row results. `node import.js FILE.csv --report NEW.json` writes a report to a new path and refuses to overwrite an existing report. Output includes the target database name, planned/inserted batch and unit totals, skipped count, and row-level statuses/issues. Line numbers identify the last physical line of each CSV record. Exit code `0` means preview/import completed, `2` means row validation issues and no apply writes, and `1` means an input, database, or reporting error. If report writing fails after a successful commit, the operator must check stdout and preview before retrying.
+
+- **FR-MIG-03 (Atomic Opening-Stock Apply & Idempotency):** `node import.js FILE.csv --apply` is the only mode that writes. The operator must verify the reported target, back up the database, and pause stock activity before applying. Apply repeats planning/validation in a transaction, takes `SHARE ROW EXCLUSIVE` locks on `categories`, `suppliers`, `medicines`, and `batches` (with a five-second lock timeout), and commits the entire file only when there are no invalid rows. Otherwise it rolls back the file. Missing categories, suppliers, and medicines may be created; existing master records are not updated. Inactive or ambiguous masters, supplier phone mismatches, and category/dosage-form mismatches are row errors.
+
+  An exact row already represented by an active batch is reported as `already_imported`; the comparison uses `initial_quantity`, supplier, prices, and dates, not the current remaining quantity. Therefore, rerunning the opening file does not restore units already sold. Identical repeats within the same file are reported as `duplicate_in_file`. Conflicting existing batches or duplicate rows with differing values are invalid; the batch identity is `(medicine_id, batch_number)`.
+
+  New medicines use the first planned row's purchase and selling prices as their default `cost_price` and `selling_price`; each inserted batch retains its own prices. Each inserted batch sets both `initial_quantity` and `current_quantity` to the CSV opening quantity. Consequently, imported non-expired active stock contributes to medicine availability and is eligible for the existing FEFO sale allocation; expired or inactive stock is not sellable. Batch insert triggers perform the existing low-stock reconciliation. The importer does not add an API/Flutter flow or directly run the expiry-alert job. The output provides counts and row results, but does not automatically reconcile totals against a separate source spreadsheet; operators must compare those totals with the source and resulting inventory.
 
 ### 4.8 Flutter UI Screens Owned by Member 3 (`FR-UI`)
 1. **Alerts Screen (`lib/screens/alerts/alerts_screen.dart`):**
    - Filter tabs: `All`, `Expiry`, `Expired`, `Low Stock` (plus toggle for Resolved history).
-   - Displays semantic icons (clock = expiring 7M, warning triangle = expired, package = low stock) and badges reusing existing `AlertFeedItem` and `StatusBadge` widgets.
+   - Displays semantic icons (clock = expiring soon, warning triangle = expired, package = low stock) and badges reusing existing `AlertFeedItem` and `StatusBadge` widgets. Expiry wording should refer to the configured expiry window rather than a fixed month count.
    - Unread/unresolved emphasis; action button or swipe to resolve calling `PATCH /api/alerts/:id/resolve` and refreshing dashboard badge count.
    - Loading, empty, error, and retry states; pull-to-refresh.
 2. **Supplier Return Screen (`lib/screens/stock/supplier_return_screen.dart`):**
    - Responsive `LayoutBuilder`: sortable table on Windows desktop, expandable cards on Android mobile.
-   - Supplier dropdown filter, summary KPI bar (batches count, total units, estimated return value in LKR), status badges (`Expiring ≤ 7M`, `Expired`).
+   - Supplier dropdown filter, summary KPI bar (batches count, total units, estimated return value in LKR), status badges (`Expiring soon`, `Expired`); wording uses the configured expiry window.
    - Optional "Mark / Record Return" modal dialog (only if `FR-RET-02` is approved in scope).
    - Loading, empty, error, and retry states.
 
@@ -270,9 +290,9 @@ All endpoints require `Authorization: Bearer <jwt_token>` and return the standar
 | `PUT` | `/api/suppliers/:id` | Admin | partial/full supplier fields | `200` object |
 | `PATCH` | `/api/suppliers/:id/deactivate` | Admin | — | `200` object |
 | `GET` | `/api/batches` | Admin, Pharmacist | `medicine_id`, `supplier_id`, `status`, `include_empty`, `page`, `limit` | `200` paginated (FEFO order) |
-| `GET` | `/api/batches/expiring` | Admin, Pharmacist | `months` (default `7`), `supplier_id`, `include_expired`, `group_by` | `200` list or grouped |
+| `GET` | `/api/batches/expiring` | Admin, Pharmacist | `months` (configured default), `supplier_id`, `include_expired`, `include_empty`, `group_by`, `page`, `limit` | `200` list or grouped |
 | `GET` | `/api/batches/:id` | Admin, Pharmacist | — | `200` object |
-| `POST` | `/api/batches` | Admin, Pharmacist | `{ medicine_id, supplier_id, batch_number, initial_quantity, purchase_price, selling_price?, received_date?, expiry_date }` | `201` object + updated stock |
+| `POST` | `/api/batches` | Admin, Pharmacist | `{ medicine_id, supplier_id, batch_number, initial_quantity, purchase_price, selling_price, received_date, expiry_date }` | `201` batch directly in `data` |
 | `POST` | `/api/batches/:id/return` *(opt.)* | Admin | `{ return_quantity, return_date?, reference_no?, notes?, idempotency_key? }` | `201` return record |
 | `POST` | `/api/batches/:id/adjust` *(opt.)* | Admin | `{ quantity_delta, reason, notes }` | `201` adjustment record |
 | `GET` | `/api/alerts` | Admin, Pharmacist | `alert_type`, `severity`, `is_resolved`, `page`, `limit` | `200` paginated |
@@ -300,21 +320,17 @@ All endpoints require `Authorization: Bearer <jwt_token>` and return the standar
 {
   "success": true,
   "data": {
-    "batch": {
-      "id": 42,
-      "medicine_id": 5,
-      "supplier_id": 2,
-      "batch_number": "B-2026-145",
-      "initial_quantity": 100,
-      "current_quantity": 100,
-      "purchase_price": "85.00",
-      "selling_price": "120.00",
-      "received_date": "2026-11-05",
-      "expiry_date": "2028-03-31",
-      "is_active": true
-    },
-    "medicine_available_stock": 240,
-    "low_stock_alerts_resolved": 0
+    "id": 42,
+    "medicine_id": 5,
+    "supplier_id": 2,
+    "batch_number": "B-2026-145",
+    "initial_quantity": 100,
+    "current_quantity": 100,
+    "purchase_price": "85.00",
+    "selling_price": "120.00",
+    "received_date": "2026-11-05",
+    "expiry_date": "2028-03-31",
+    "is_active": true
   },
   "meta": { "timestamp": "2026-11-05T10:15:00.000Z" }
 }
@@ -323,13 +339,13 @@ All endpoints require `Authorization: Bearer <jwt_token>` and return the standar
 ### 5.2 Standard Error Codes Used by Inventory Module
 | HTTP | Code | Trigger |
 | :---: | --- | --- |
-| `400` | `BAD_REQUEST` | Invalid ID param (`NaN` / non-positive) or malformed JSON |
+| `400` | `VALIDATION_ERROR` | Invalid inventory route IDs and malformed filters |
 | `401` | `AUTH_MISSING_TOKEN` / `AUTH_INVALID_TOKEN` | Missing/expired Bearer token |
 | `403` | `AUTH_FORBIDDEN_ROLE` | Pharmacist attempting an Admin-only action |
-| `404` | `ENTITY_NOT_FOUND` | Medicine, category, supplier, batch, or alert ID not found |
+| `404` | `RESOURCE_NOT_FOUND` | Medicine, category, supplier, batch, or alert ID not found |
 | `409` | `DUPLICATE_ENTRY` | Duplicate category name, medicine `(name, strength)`, or batch `(medicine_id, batch_number)` |
-| `422` | `VALIDATION_ERROR` | Missing required fields, negative prices, `quantity <= 0`, non-future `expiry_date`, inactive reference |
-| `422` | `STOCK_INSUFFICIENT` | Return or adjustment tries to deduct more than `current_quantity` |
+| `400` | `VALIDATION_ERROR` | Missing required fields, negative prices, `quantity <= 0`, non-future `expiry_date`, inactive reference |
+| `422` | `STOCK_INSUFFICIENT` | Return or adjustment tries to deduct more than `current_quantity` | (proposed only)
 
 ### 5.3 Software Interfaces with Other Members
 - **Member 4 (`sale.service.js`):** Queries `batches` with `FOR UPDATE` locking ordered by `expiry_date ASC, id ASC`, excluding `is_active = FALSE`, `current_quantity = 0`, and `expiry_date < CURRENT_DATE`. Decrements `batches.current_quantity` and inserts `sale_items.batch_id`.
@@ -430,9 +446,9 @@ erDiagram
 2. **Expiry Boundary Rule (`Asia/Colombo`):**
    - A batch expiring on `D` is **valid/sellable** throughout `D` until `23:59:59`.
    - Starting `00:00:00` on `D + 1` (`expiry_date < CURRENT_DATE`), it is **expired** and excluded from FEFO allocation and available stock.
-3. **7-Month Return Window:**
+3. **Configured Expiry Window (7 months by default):**
    - **Expired:** `expiry_date < CURRENT_DATE AND current_quantity > 0 AND is_active = TRUE` → `alert_type = 'expired'`, `severity = 'danger'`.
-   - **Expiring Soon (Return Window):** `CURRENT_DATE <= expiry_date <= CURRENT_DATE + INTERVAL '7 months' AND current_quantity > 0 AND is_active = TRUE` → `alert_type = 'expiry_warning'`, `severity = 'warning'`.
+   - **Expiring Soon (Return Window):** `CURRENT_DATE <= expiry_date <= CURRENT_DATE + (expiryWindowMonths * INTERVAL '1 month') AND current_quantity > 0 AND is_active = TRUE` → `alert_type = 'expiry_warning'`, `severity = 'warning'`. The configured value is an integer from 1 through 36, defaulting to 7.
 4. **Low-Stock Threshold:** Triggered when `AvailableStock(m) <= m.reorder_level`.
 
 ---
@@ -478,17 +494,17 @@ To avoid confusion across teammates, the **live repository schema & `docs/api/co
 | **TC-INV-02** | Create medicine with valid category, then receive 2 batches with different expiry dates | Two distinct batch rows created; `GET /api/medicines/:id` shows summed `available_stock` |
 | **TC-INV-03** | Create medicine with `strength = NULL` twice with same name | Blocked as duplicate (`409`) after adding case-insensitive unique index |
 | **TC-INV-04** | Deactivate medicine with past `sale_items` | `PATCH /:id/deactivate` returns `200`, `is_active = FALSE`; hidden from default search; old sales intact |
-| **TC-INV-05** | Receive batch with past `expiry_date` or `initial_quantity <= 0` | Rejected with `422 VALIDATION_ERROR`; no row inserted |
+| **TC-INV-05** | Receive batch with past `expiry_date` or `initial_quantity <= 0` | Rejected with `400 VALIDATION_ERROR`; no row inserted |
 | **TC-INV-06** | Receive batch with duplicate `(medicine_id, batch_number)` | Rejected with `409 DUPLICATE_ENTRY` |
 | **TC-INV-07** | `GET /api/batches?medicine_id=X` | Returned ordered strictly by `expiry_date ASC, id ASC` (FEFO) |
 | **TC-INV-08** | Receive batch expiring today (`CURRENT_DATE`) vs yesterday | Yesterday excluded from `available_stock` and flagged `expired`; today valid until midnight |
-| **TC-INV-09** | `GET /api/batches/expiring?months=7` | Returns only active stocked batches within 7 months; excludes `current_quantity = 0` |
+| **TC-INV-09** | `GET /api/batches/expiring` and explicit `months` override | Uses the configured expiry window by default, honors valid 1–36 month overrides, and excludes `current_quantity = 0` |
 | **TC-INV-10** | Run `generate_expiry_alerts()` twice | Zero duplicate unresolved alerts created on second run |
 | **TC-INV-11** | Stock drops from `6` to `4` with `reorder_level = 5`; then receive `10` | `low_stock` alert created after sale; auto-resolved after receipt |
 | **TC-INV-12** | Pharmacist attempts `POST /api/medicines` or `POST /api/suppliers` | Rejected with `403 AUTH_FORBIDDEN_ROLE` |
 | **TC-INV-13** | Unauthenticated call to any inventory endpoint | Rejected with `401 AUTH_MISSING_TOKEN` |
 | **TC-INV-14** | Supplier return exceeds `current_quantity` *(if enabled)* | `422 STOCK_INSUFFICIENT`; transaction rolled back; DB unchanged |
-| **TC-INV-15** | Legacy CSV dry-run with blank expiry and negative qty | Reports exact failing rows; zero rows written to production DB |
+| **TC-INV-15** | Opening-stock CSV contains invalid expiry/quantity data or is previewed without `--apply` | Invalid rows are reported and apply does not commit any part of the file; preview leaves database tables unchanged. Automated coverage is in `scripts/data-import/import.test.js`; PostgreSQL modes are opt-in and require their documented isolated test database. |
 | **TC-INV-16** | Alerts & Supplier Return Flutter screens on desktop & mobile | No overflow warnings; filters, badges, error/retry, and resolve actions work live |
 
 ---
@@ -501,7 +517,8 @@ To avoid confusion across teammates, the **live repository schema & `docs/api/co
 | **FR03, FR04** New Stock & Details | `FR-BAT-02..04` | `batch.routes/controller/service.js` | *(M4 Receive Stock)* | `TC-INV-02`, `05`, `06` |
 | **FR05** Different Expiry Dates | `FR-BAT-01`, `FR-BAT-02` | `04_create_harmonized_core_schema.sql`, `batch.*` | `lib/screens/stock/*` | `TC-INV-02`, `07`, `08` |
 | **FR07** Auto Stock Update | `FR-MED-02`, `FR-BAT-03`, `FR-ALT-05` | `medicine.controller.js`, `sale.service.js` *(M4)* | Dashboard/Medicines | `TC-INV-02`, `11` |
-| **FR08–FR10** Expiry & 7M Alerts | `FR-BAT-05`, `FR-ALT-01..04`, `FR-RET-01..02` | `05_create_expiry_alert_function.sql`, `alert.*`, `batch.*` | `alerts_screen.dart`, `supplier_return_screen.dart` | `TC-INV-08..10`, `14`, `16` |
+| **FR08–FR10** Expiry & Configured-Window Alerts | `FR-BAT-05`, `FR-ALT-01..04`, `FR-RET-01..02` | `05_create_expiry_alert_function.sql`, `alert.*`, `batch.*` | `alerts_screen.dart`, supplier return screen if retained in scope | `TC-INV-08..10`, `14`, `16` |
 | **FR11, FR12** Low-Stock Alerts | `FR-ALT-05`, `FR-ALT-06` | `alert.service.js`, low-stock trigger/helper | `alerts_screen.dart` | `TC-INV-11`, `16` |
 | **FR13** Supplier Mgmt | `FR-SUP-01..05` | `supplier.routes/controller.js` | *(M2 screens)* | `TC-INV-12`, `13` |
-| **FR18, FR19** Dashboard & Reports | `FR-ALT-02`, `FR-BAT-05`, `FR-MIG-01..03` | `alert.service.js`, `scripts/data-import/` | Dashboard KPIs *(M2)* | `TC-INV-15`, `16` |
+| **FR18, FR19** Dashboard & Reports | `FR-ALT-02`, `FR-BAT-05` | `alert.service.js` | Dashboard KPIs *(M2)* | `16` |
+| **FR-MIG** Opening-Stock CSV Import | `FR-MIG-01..03` | `scripts/data-import/csv.js`, `import.js`, `stock.js` | No API or Flutter import feature | `TC-INV-15`, `scripts/data-import/import.test.js` |

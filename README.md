@@ -13,7 +13,7 @@ The system covers staff authentication and RBAC, medicines and categories, suppl
   - PostgreSQL 17 schema and migrations (`src/sql/01`–`09`), including harmonized core tables (`users`, `categories`, `medicines`, `suppliers`, `batches`, `customers`, `sales`, `sale_items`, `credit_payments`, `alerts`, `job_execution_logs`, `customer_message_logs`, `pharmacy_settings`, `admin_audit_logs`), SQL alert functions/triggers, and composite performance indexes.
   - Mounted REST routes: `/api/health`, `/api/auth`, `/api/users`, `/api/categories`, `/api/medicines`, `/api/sales`, `/api/alerts`, `/api/jobs`, and `/api/admin`.
   - Security and reliability: `bcrypt` password hashing, 8-hour JWT with `token_version` session revocation, Admin/Pharmacist RBAC, last-admin lockout guard, `helmet` security headers, login rate limiting, production `/api/test/*` guard, pessimistic `FOR UPDATE` locking with FEFO allocation and atomic rollback on POS sales, and daily 06:00 expiry alert scheduling with startup catch-up.
-  - **15 integration test suites** under `medixmart-backend/tests/integration/`.
+  - **Guarded integration suites** under `medixmart-backend/tests/integration/`.
 - **Flutter client (`medixmart_app/`):**
   - Initialized for Windows, Android, and Web using `provider`, shared `ApiClient`, `flutter_secure_storage`, LAN server configuration, and the Medixmart design system.
   - Live, API-wired screens: **Login & Auth Gate**, **Live Dashboard** (7-day sales chart, KPIs, alert preview, inventory watchlist, auto-refresh), **POS Checkout & Sales History** (with FEFO invoice receipt modal), **Medicines & Categories**, **Alerts Center**, and **Administration & Staff Security** (staff CRUD, password rotation, pharmacy settings, audit logs, LAN server config).
@@ -59,11 +59,11 @@ node src/sql/seed_admin.js
 # Run development server (binds to 0.0.0.0:3000)
 npm run dev
 
-# Run backend unit tests without PostgreSQL
-npm test
+# Run database-independent unit tests
+npm run test:unit
 
 # For the guarded PostgreSQL suite, follow medixmart-backend/README.md section 3.5 first.
-# npm run test:integration
+# npm test  # units and integration, after disposable database setup
 ```
 
 See [medixmart-backend/README.md](medixmart-backend/README.md) for detailed environment variables and health-check instructions.
