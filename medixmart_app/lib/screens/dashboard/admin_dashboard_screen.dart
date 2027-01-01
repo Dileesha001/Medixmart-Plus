@@ -71,6 +71,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   final FocusNode _dashboardSearchFocusNode = FocusNode();
   final MmShortcutController _shortcutController = MmShortcutController();
   DashboardProvider? _dashboardProvider;
+  ReportService? _fallbackReportService;
+  ApiClient? _fallbackReportServiceClient;
+  ApiClient? _ownedFallbackReportApiClient;
   bool _pendingOpenAddMedicine = false;
   bool _dashboardSyncQueued = false;
   bool _isShortcutsOverlayOpen = false;
@@ -181,10 +184,34 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_handleDesktopKeyEvent);
     _dashboardProvider?.stopAutoRefresh();
+    _ownedFallbackReportApiClient?.close();
     _shortcutController.dispose();
     _searchController.dispose();
     _dashboardSearchFocusNode.dispose();
     super.dispose();
+  }
+
+  ReportService _resolveReportService(
+    BuildContext context,
+    DashboardProvider dashboardProvider,
+  ) {
+    final provided =
+        context.read<ReportService?>() ?? dashboardProvider.reportService;
+    if (provided != null) {
+      return provided;
+    }
+    final sharedClient = context.read<ApiClient?>();
+    if (sharedClient != null) {
+      if (_fallbackReportService == null ||
+          !identical(_fallbackReportServiceClient, sharedClient)) {
+        _fallbackReportServiceClient = sharedClient;
+        _fallbackReportService = ReportService(sharedClient);
+      }
+      return _fallbackReportService!;
+    }
+    _ownedFallbackReportApiClient ??= ApiClient();
+    _fallbackReportService ??= ReportService(_ownedFallbackReportApiClient!);
+    return _fallbackReportService!;
   }
 
   bool _isAdminSession() {
@@ -324,7 +351,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       return _shortcutController.triggerSubmit();
     }
 
-    // Alt+1..8: switch authorized workspace modules; Alt+H: toggle POS Checkout/History
+    // Alt+1..9: switch authorized workspace modules; Alt+H: toggle POS Checkout/History
     if (isAlt && !isCtrl && !isShift && !isMeta) {
       if (key == LogicalKeyboardKey.digit1 ||
           key == LogicalKeyboardKey.numpad1) {
@@ -363,6 +390,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       }
       if (key == LogicalKeyboardKey.digit8 ||
           key == LogicalKeyboardKey.numpad8) {
+        _selectNavItem('reports');
+        return true;
+      }
+      if (key == LogicalKeyboardKey.digit9 ||
+          key == LogicalKeyboardKey.numpad9) {
         if (!_isAdminSession()) return false;
         _selectNavItem('administration');
         return true;
@@ -453,6 +485,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           unawaited(alerts.refresh());
         }
       case 'customers':
+      case 'reports':
         _shortcutController.triggerRefresh();
       case 'checkout':
         final pos = context.read<PosProvider?>();
@@ -713,7 +746,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               );
             } else if (selectedNavId == 'reports') {
               mainArea = ReportsScreen(
-                service: ReportService(context.read<ApiClient>()),
+                service: _resolveReportService(context, dashboardProvider),
                 showMenuButton: !showPermanentSidebar,
                 onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
               );
@@ -739,13 +772,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                 onNewSale: () =>
                     _openPosCheckout(tab: PosWorkspaceTab.checkout),
                 onViewAllAlerts: () => _selectNavItem('alerts'),
+                onViewSalesReport: () => _selectNavItem('reports'),
                 onKpiTap: (metric) {
                   if (metric == KpiMetricType.todaySales) {
-                    final now = context
+                    final today = context
                         .read<DashboardProvider>()
-                        .currentDate
-                        .toLocal();
-                    final today = DateTime(now.year, now.month, now.day);
+                        .businessToday;
                     _openPosHistoryWithFilters(
                       dateFrom: today,
                       dateTo: today,
@@ -1135,6 +1167,7 @@ class _DashboardMainArea extends StatelessWidget {
   final VoidCallback onClearSearch;
   final VoidCallback onNewSale;
   final VoidCallback onViewAllAlerts;
+  final VoidCallback? onViewSalesReport;
   final ValueChanged<KpiMetricType>? onKpiTap;
   final ValueChanged<InventoryWatchlistItemData> onWatchlistRowTap;
   final VoidCallback onReceiveBatch;
@@ -1153,6 +1186,7 @@ class _DashboardMainArea extends StatelessWidget {
     required this.onClearSearch,
     required this.onNewSale,
     required this.onViewAllAlerts,
+    this.onViewSalesReport,
     this.onKpiTap,
     required this.onWatchlistRowTap,
     required this.onReceiveBatch,
@@ -1256,9 +1290,11 @@ class _DashboardMainArea extends StatelessWidget {
                 !dashboardProvider.hasLoadedSales &&
                 !dashboardProvider.hasLoadedWatchlist &&
                 !dashboardProvider.hasLoadedCredit &&
+                !dashboardProvider.hasLoadedStock &&
                 dashboardProvider.salesError == null &&
                 dashboardProvider.watchlistError == null &&
-                dashboardProvider.creditError == null));
+                dashboardProvider.creditError == null &&
+                dashboardProvider.stockError == null));
 
     final isAlertsInitialLoading = isLiveMode &&
         alertProvider != null &&
@@ -1385,6 +1421,17 @@ class _DashboardMainArea extends StatelessWidget {
                                     onRetry: onRetryDashboard,
                                   ),
                                 ],
+                                if (isLiveMode &&
+                                    dashboardProvider.stockError != null) ...[
+                                  const SizedBox(height: MmSpacing.md),
+                                  _SectionInlineErrorBanner(
+                                    key: const Key(
+                                      'dashboard_stock_error_banner',
+                                    ),
+                                    message: dashboardProvider.stockError!,
+                                    onRetry: onRetryDashboard,
+                                  ),
+                                ],
                                 const SizedBox(height: MmSpacing.xl),
 
                                 // Analytics & Alerts Section (`46:486`)
@@ -1415,6 +1462,7 @@ class _DashboardMainArea extends StatelessWidget {
                                               dashboardProvider.salesError,
                                           onRetry: onRetryDashboard,
                                           onNewSale: onNewSale,
+                                          onViewReport: onViewSalesReport,
                                         ),
                                       ),
                                       const SizedBox(width: MmSpacing.lg),
@@ -1454,6 +1502,7 @@ class _DashboardMainArea extends StatelessWidget {
                                     errorMessage: dashboardProvider.salesError,
                                     onRetry: onRetryDashboard,
                                     onNewSale: onNewSale,
+                                    onViewReport: onViewSalesReport,
                                   ),
                                   const SizedBox(height: MmSpacing.xl),
                                   _RecentAlertsCard(
@@ -1998,6 +2047,7 @@ class _Last7DaysSalesCard extends StatelessWidget {
   final String? errorMessage;
   final VoidCallback? onRetry;
   final VoidCallback? onNewSale;
+  final VoidCallback? onViewReport;
 
   const _Last7DaysSalesCard({
     required this.totalLabel,
@@ -2010,6 +2060,7 @@ class _Last7DaysSalesCard extends StatelessWidget {
     this.errorMessage,
     this.onRetry,
     this.onNewSale,
+    this.onViewReport,
   });
 
   @override
@@ -2052,12 +2103,37 @@ class _Last7DaysSalesCard extends StatelessWidget {
                 'Last 7 Days Sales',
                 style: MmTypography.headingH3,
               ),
-              Text(
-                totalLabel,
-                key: const Key('dashboard_7day_total'),
-                style: MmTypography.codeMono.copyWith(
-                  color: MmColors.textSecondary,
-                ),
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: MmSpacing.md,
+                runSpacing: MmSpacing.xs,
+                children: [
+                  Text(
+                    totalLabel,
+                    key: const Key('dashboard_7day_total'),
+                    style: MmTypography.codeMono.copyWith(
+                      color: MmColors.textSecondary,
+                    ),
+                  ),
+                  if (onViewReport != null)
+                    InkWell(
+                      key: const Key('dashboard_view_sales_report'),
+                      onTap: onViewReport,
+                      borderRadius: BorderRadius.circular(MmRadius.sm),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: MmSpacing.xxs,
+                          vertical: MmSpacing.xxs,
+                        ),
+                        child: Text(
+                          'Full report',
+                          style: MmTypography.labelMedium.copyWith(
+                            color: MmColors.textBrand,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ],
           ),

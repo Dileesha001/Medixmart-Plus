@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../../models/api_exception.dart';
 import '../../services/report_service.dart';
 import '../../services/report_export.dart';
 import '../../services/report_download.dart';
+import '../../utils/keyboard_shortcuts.dart';
 
 typedef ReportFileSaver = Future<String> Function(
   Uint8List bytes, String filename, String mime,
@@ -37,6 +39,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
   static const _pageSize = 25;
   // The initial selection is today's pharmacy calendar date (Sri Lanka).
   late DateTimeRange _range;
+  MmShortcutController? _shortcutController;
+  VoidCallback? _unregisterShortcuts;
 
   @override
   void initState() {
@@ -47,6 +51,27 @@ class _ReportsScreenState extends State<ReportsScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _load();
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _unregisterShortcuts?.call();
+    _shortcutController = MmShortcutScope.maybeOf(context);
+    _unregisterShortcuts = _shortcutController?.register(
+      MmWorkspaceShortcutRegistration(
+        onRefresh: () => unawaited(_load()),
+        isMutationPending: () => _exporting,
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _exporting = false;
+    _unregisterShortcuts?.call();
+    _shortcutController = null;
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -119,6 +144,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final data = _data;
     if (data == null || _loading || _exporting) return;
     setState(() => _exporting = true);
+    _shortcutController?.refreshPendingMutation();
     try {
       final report = ReportExport.fromReport(
         data, sales: _sales, from: _range.start, to: _range.end,
@@ -143,7 +169,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
         const SnackBar(content: Text('Report export failed. Please retry.')),
       );
     } finally {
-      if (mounted) setState(() => _exporting = false);
+      if (mounted) {
+        setState(() => _exporting = false);
+      } else {
+        _exporting = false;
+      }
+      _shortcutController?.refreshPendingMutation();
     }
   }
 

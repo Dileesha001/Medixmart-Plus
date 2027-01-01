@@ -14,6 +14,7 @@ import 'package:medixmart_app/services/alert_service.dart';
 import 'package:medixmart_app/services/api_client.dart';
 import 'package:medixmart_app/services/customer_service.dart';
 import 'package:medixmart_app/services/medicine_service.dart';
+import 'package:medixmart_app/services/report_service.dart';
 import 'package:medixmart_app/services/sale_service.dart';
 import 'package:medixmart_app/utils/formatters.dart';
 
@@ -222,6 +223,53 @@ class _FakeCustomerService extends CustomerService {
       return onOutstandingCredit!(search);
     }
     return const CreditReport([], 0.0);
+  }
+}
+
+class _FakeReportService extends ReportService {
+  _FakeReportService() : super(ApiClient());
+
+  int salesCalls = 0;
+  int stockCalls = 0;
+  DateTime? lastFrom;
+  DateTime? lastTo;
+  Future<ReportData> Function(DateTime from, DateTime to)? onSales;
+  Future<ReportData> Function()? onStock;
+
+  @override
+  Future<ReportData> sales(DateTime from, DateTime to) async {
+    salesCalls++;
+    lastFrom = from;
+    lastTo = to;
+    if (onSales != null) {
+      return onSales!(from, to);
+    }
+    return const ReportData(
+      rows: [],
+      totals: {
+        'transactions': 0,
+        'total_amount': '0.00',
+        'paid_amount': '0.00',
+        'credit_amount': '0.00',
+      },
+    );
+  }
+
+  @override
+  Future<ReportData> stock() async {
+    stockCalls++;
+    if (onStock != null) {
+      return onStock!();
+    }
+    return const ReportData(
+      rows: [],
+      totals: {
+        'medicines': 0,
+        'total_stock': 0,
+        'sellable_stock': 0,
+        'low_stock': 0,
+      },
+    );
   }
 }
 
@@ -1738,5 +1786,335 @@ void main() {
       expect(provider.dashboardError, isNull);
       expect(provider.hasLoadedDashboardPreview, isFalse);
     });
+  });
+
+  group('DashboardProvider Reports API integration', () {
+    // 2026-12-05T11:45:00Z == 2026-12-05 17:15 Asia/Colombo (Saturday)
+    final fixedUtcNow = DateTime.utc(2026, 12, 5, 11, 45);
+
+    test(
+      'reconciles 7-day sales in Asia/Colombo timezone with exact integer cents and cross-midnight UTC rows',
+      () async {
+        final reportService = _FakeReportService()
+          ..onSales = (from, to) async {
+            expect(from, DateTime(2026, 11, 29));
+            expect(to, DateTime(2026, 12, 5));
+            return const ReportData(
+              rows: [
+                // 2026-12-04T19:30:00Z == 2026-12-05 01:00 Asia/Colombo (Today!)
+                {
+                  'id': 1,
+                  'invoice_number': 'INV-1',
+                  'created_at': '2026-12-04T19:30:00.000Z',
+                  'payment_type': 'cash',
+                  'payment_status': 'paid',
+                  'total_amount': '1234.56',
+                  'paid_amount': '1234.56',
+                  'credit_amount': '0.00',
+                },
+                // Duplicate row id=1 must be ignored
+                {
+                  'id': 1,
+                  'invoice_number': 'INV-1',
+                  'created_at': '2026-12-04T19:30:00.000Z',
+                  'payment_type': 'cash',
+                  'payment_status': 'paid',
+                  'total_amount': '1234.56',
+                  'paid_amount': '1234.56',
+                  'credit_amount': '0.00',
+                },
+                // Same SLST day afternoon: 2026-12-05 14:00 SLST
+                {
+                  'id': 2,
+                  'invoice_number': 'INV-2',
+                  'created_at': '2026-12-05T08:30:00.000Z',
+                  'payment_type': 'credit',
+                  'payment_status': 'unpaid',
+                  'total_amount': '0.44',
+                  'paid_amount': '0.00',
+                  'credit_amount': '0.44',
+                },
+                // 2026-12-04T18:00:00Z == 2026-12-04 23:30 Asia/Colombo (Yesterday: Fri)
+                {
+                  'id': 3,
+                  'invoice_number': 'INV-3',
+                  'created_at': '2026-12-04T18:00:00.000Z',
+                  'payment_type': 'cash',
+                  'payment_status': 'paid',
+                  'total_amount': '2500.00',
+                  'paid_amount': '2500.00',
+                  'credit_amount': '0.00',
+                },
+              ],
+              totals: {
+                'transactions': 3,
+                'total_amount': '3735.00',
+                'paid_amount': '3734.56',
+                'credit_amount': '0.44',
+              },
+            );
+          };
+
+        final saleService = _FakeSaleService();
+        final customerService = _FakeCustomerService();
+        final provider = DashboardProvider(
+          reportService: reportService,
+          saleService: saleService,
+          customerService: customerService,
+          clock: () => fixedUtcNow,
+          autoRefreshInterval: null,
+        );
+        addTearDown(provider.dispose);
+
+        await provider.refresh();
+
+        expect(provider.usesReportsApi, isTrue);
+        expect(provider.businessToday, DateTime(2026, 12, 5));
+        expect(provider.formattedCurrentDate, 'Sat, 05 Dec 2026');
+        expect(reportService.salesCalls, 1);
+        expect(reportService.stockCalls, 1);
+        // Should not loop GET /api/sales when ReportService + CustomerService are wired
+        expect(saleService.fetchCalls, isEmpty);
+
+        final analytics = provider.salesAnalytics!;
+        expect(analytics.isSalesTruncated, isFalse);
+        expect(analytics.todaySalesTotal, 1235.00);
+        expect(analytics.todayBillCount, 2);
+        expect(analytics.sevenDayTotal, 3735.00);
+        expect(provider.formattedSevenDayTotal, 'Rs. 3,735.00 total');
+
+        // Bars: Sun..Fri + Today
+        expect(analytics.dailySalesBars.length, 7);
+        expect(analytics.dailySalesBars[5].dayLabel, 'Fri');
+        expect(analytics.dailySalesBars[5].formattedAmount, '2.5k');
+        expect(analytics.dailySalesBars[6].dayLabel, 'Today');
+        expect(analytics.dailySalesBars[6].formattedAmount, '1.2k');
+      },
+    );
+
+    test(
+      'reconciles Low Stock KPI and Watchlist stock/expired status from /api/reports/stock when GET /api/medicines omits available_stock',
+      () async {
+        final reportService = _FakeReportService()
+          ..onStock = () async => const ReportData(
+                rows: [
+                  {
+                    'id': 10,
+                    'name': 'Expired Hold Syrup',
+                    'category': 'Syrups',
+                    'reorder_level': 5,
+                    'total_stock': 12,
+                    'sellable_stock': 0,
+                    'low_stock': true,
+                  },
+                  {
+                    'id': 11,
+                    'name': 'Low Stock Amoxicillin',
+                    'category': 'Antibiotics',
+                    'reorder_level': 10,
+                    'total_stock': 4,
+                    'sellable_stock': 4,
+                    'low_stock': true,
+                  },
+                  {
+                    'id': 12,
+                    'name': 'Healthy Panadol',
+                    'category': 'Analgesics',
+                    'reorder_level': 10,
+                    'total_stock': 40,
+                    'sellable_stock': 35,
+                    'low_stock': false,
+                  },
+                ],
+                totals: {
+                  'medicines': 3,
+                  'total_stock': 56,
+                  'sellable_stock': 39,
+                  'low_stock': 2,
+                },
+              );
+
+        final medicineService = _FakeMedicineService()
+          ..onFetchMedicines = ({
+            search,
+            categoryId,
+            isActive = 'true',
+            page = 1,
+            limit = 20,
+          }) async =>
+              const PaginatedResponse(
+                items: [
+                  MedicineModel(
+                    id: 10,
+                    categoryId: 3,
+                    categoryName: 'Syrups',
+                    name: 'Expired Hold Syrup',
+                    sellingPrice: 450,
+                    reorderLevel: 5,
+                  ),
+                  MedicineModel(
+                    id: 11,
+                    categoryId: 2,
+                    categoryName: 'Antibiotics',
+                    name: 'Low Stock Amoxicillin',
+                    sellingPrice: 320,
+                    reorderLevel: 10,
+                  ),
+                  MedicineModel(
+                    id: 12,
+                    categoryId: 1,
+                    categoryName: 'Analgesics',
+                    name: 'Healthy Panadol',
+                    sellingPrice: 120,
+                    reorderLevel: 10,
+                  ),
+                ],
+                pagination: PaginationMeta(
+                  page: 1,
+                  limit: 50,
+                  totalRecords: 3,
+                  totalPages: 1,
+                  hasNextPage: false,
+                  hasPrevPage: false,
+                ),
+              );
+
+        final provider = DashboardProvider(
+          reportService: reportService,
+          medicineService: medicineService,
+          clock: () => fixedUtcNow,
+          autoRefreshInterval: null,
+        );
+        addTearDown(provider.dispose);
+
+        await provider.refresh();
+
+        expect(provider.hasLoadedStock, isTrue);
+        expect(provider.stockSnapshot?.expiredStockUnits, 17);
+        expect(provider.stockSnapshot?.lowStockCount, 2);
+
+        // Low Stock KPI reflects authoritative /api/reports/stock count even without AlertSummary
+        final kpis = provider.buildLiveKpiCards();
+        final lowStockCard =
+            kpis.firstWhere((c) => c.metric == KpiMetricType.lowStock);
+        expect(lowStockCard.value, '02 Items');
+
+        // Watchlist displays live sellable_stock units & Expired / Low Stock / In Stock urgency order
+        final watchlist = provider.buildLiveWatchlistItems();
+        expect(watchlist.length, 3);
+        expect(watchlist[0].medicineName, 'Expired Hold Syrup');
+        expect(watchlist[0].statusTone, StatusTone.expired);
+        expect(watchlist[0].totalStock, '00 Units');
+
+        expect(watchlist[1].medicineName, 'Low Stock Amoxicillin');
+        expect(watchlist[1].statusTone, StatusTone.lowStock);
+        expect(watchlist[1].totalStock, '04 Units');
+
+        expect(watchlist[2].medicineName, 'Healthy Panadol');
+        expect(watchlist[2].statusTone, StatusTone.inStock);
+        expect(watchlist[2].totalStock, '35 Units');
+      },
+    );
+
+    test(
+      'isolates /api/reports/stock and /api/reports/sales errors independently and clears stock state on reset()',
+      () async {
+        var failStock = true;
+        var failSales = false;
+
+        final reportService = _FakeReportService()
+          ..onSales = (from, to) async {
+            if (failSales) {
+              throw const ApiException(
+                code: 'SERVER_ERROR',
+                message: 'Sales report unavailable.',
+                statusCode: 503,
+              );
+            }
+            return const ReportData(
+              rows: [
+                {
+                  'id': 5,
+                  'created_at': '2026-12-05T06:00:00.000Z',
+                  'total_amount': '900.00',
+                },
+              ],
+              totals: {'transactions': 1, 'total_amount': '900.00'},
+            );
+          }
+          ..onStock = () async {
+            if (failStock) {
+              throw const ApiException(
+                code: 'SERVER_ERROR',
+                message: 'Stock report failed.',
+                statusCode: 500,
+              );
+            }
+            return const ReportData(
+              rows: [],
+              totals: {
+                'medicines': 4,
+                'total_stock': 20,
+                'sellable_stock': 20,
+                'low_stock': 3,
+              },
+            );
+          };
+
+        final provider = DashboardProvider(
+          reportService: reportService,
+          clock: () => fixedUtcNow,
+          autoRefreshInterval: null,
+        );
+        addTearDown(provider.dispose);
+
+        await provider.refresh();
+        expect(provider.hasLoadedSales, isTrue);
+        expect(provider.salesError, isNull);
+        expect(provider.salesAnalytics?.todaySalesTotal, 900.0);
+        expect(provider.hasLoadedStock, isFalse);
+        expect(provider.stockError, 'Stock report failed.');
+
+        // Falls back to AlertSummary.lowStockCount while stock report is errored
+        const fallbackAlerts = AlertSummary(
+          totalActive: 5,
+          dangerCount: 0,
+          warningCount: 5,
+          infoCount: 0,
+          expiredCount: 0,
+          expiringSoonCount: 1,
+          lowStockCount: 4,
+        );
+        expect(
+          provider
+              .buildLiveKpiCards(alertSummary: fallbackAlerts)
+              .firstWhere((c) => c.metric == KpiMetricType.lowStock)
+              .value,
+          '04 Items',
+        );
+
+        // Retry with stock succeeding and sales failing preserves prior sales & updates stock
+        failStock = false;
+        failSales = true;
+        await provider.refresh();
+        expect(provider.hasLoadedStock, isTrue);
+        expect(provider.stockError, isNull);
+        expect(provider.salesError, 'Sales report unavailable.');
+        expect(
+          provider
+              .buildLiveKpiCards(alertSummary: fallbackAlerts)
+              .firstWhere((c) => c.metric == KpiMetricType.lowStock)
+              .value,
+          '03 Items',
+        );
+
+        // reset() clears stock snapshot, error, and loaded flag
+        provider.reset();
+        expect(provider.stockSnapshot, isNull);
+        expect(provider.stockError, isNull);
+        expect(provider.hasLoadedStock, isFalse);
+        expect(provider.salesAnalytics, isNull);
+      },
+    );
   });
 }

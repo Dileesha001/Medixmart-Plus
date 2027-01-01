@@ -1395,6 +1395,58 @@ void main() {
             );
           }
 
+          if (request.method == 'GET' && path == '/api/reports/sales') {
+            final totalCents = salesStore.fold<int>(
+              0,
+              (sum, s) => sum + ((s['total_amount'] as num) * 100).round(),
+            );
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'data': {
+                  'from': request.url.queryParameters['from'],
+                  'to': request.url.queryParameters['to'],
+                  'rows': salesStore,
+                  'totals': {
+                    'transactions': salesStore.length,
+                    'total_amount': (totalCents / 100).toStringAsFixed(2),
+                    'paid_amount': (totalCents / 100).toStringAsFixed(2),
+                    'credit_amount': '0.00',
+                  },
+                },
+              }),
+              200,
+            );
+          }
+
+          if (request.method == 'GET' && path == '/api/reports/stock') {
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'data': {
+                  'rows': [
+                    {
+                      'id': 1,
+                      'name': 'Live Checkout Panadol',
+                      'category': 'Analgesics',
+                      'reorder_level': 10,
+                      'total_stock': 20,
+                      'sellable_stock': 20,
+                      'low_stock': false,
+                    },
+                  ],
+                  'totals': {
+                    'medicines': 1,
+                    'total_stock': 20,
+                    'sellable_stock': 20,
+                    'low_stock': activeAlertsCount,
+                  },
+                },
+              }),
+              200,
+            );
+          }
+
           if (request.method == 'GET' && path == '/api/sales') {
             final status = request.url.queryParameters['payment_status'];
             final filtered = status == null
@@ -2177,6 +2229,42 @@ void main() {
                   'totalPages': 1,
                   'hasNextPage': false,
                   'hasPrevPage': false,
+                },
+              }),
+              200,
+            );
+          }
+          if (path == '/api/reports/sales') {
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'data': {
+                  'from': request.url.queryParameters['from'],
+                  'to': request.url.queryParameters['to'],
+                  'rows': const [],
+                  'totals': {
+                    'transactions': 0,
+                    'total_amount': '0.00',
+                    'paid_amount': '0.00',
+                    'credit_amount': '0.00',
+                  },
+                },
+              }),
+              200,
+            );
+          }
+          if (path == '/api/reports/stock') {
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'data': {
+                  'rows': const [],
+                  'totals': {
+                    'medicines': 0,
+                    'total_stock': 0,
+                    'sellable_stock': 0,
+                    'low_stock': 0,
+                  },
                 },
               }),
               200,
