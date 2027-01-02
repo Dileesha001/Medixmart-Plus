@@ -145,7 +145,7 @@ Before writing new code, Member 3 should note what **already exists** in `Medixm
 | --- | --- | --- | --- |
 | Users Schema | `src/sql/01_create_users_table.sql` | Done | Verify only; do not modify |
 | Categories & Medicines Schema | `src/sql/02_create_inventory_tables.sql` | Done | Verify `UNIQUE (name, strength)` NULL edge case |
-| Harmonized Core Schema (`suppliers`, `batches`, `sales`, `sale_items`, `customers`, `credit_payments`, `alerts`) | `src/sql/04_create_harmonized_core_schema.sql` | Done | Reuse as baseline; add optional `supplier_returns` / `stock_adjustments` as `06_*.sql` if approved |
+| Harmonized Core Schema (`suppliers`, `batches`, `sales`, `sale_items`, `customers`, `credit_payments`, `alerts`) | `src/sql/04_create_harmonized_core_schema.sql` | Done | Reuse as baseline; add optional `supplier_returns` / `stock_adjustments` as `11_*.sql` if approved |
 | Expiry Alert SQL Function & Cron | `src/sql/05_create_expiry_alert_function.sql`, `src/jobs/expiryJob.js` | Done (M1) | Coordinate low-stock trigger/helper & expiry boundary verification |
 | Categories API | `src/routes/category.routes.js`, `src/controllers/category.controller.js` | Implemented | List, detail, and administrative creation; category update remains optional if the UI requires it |
 | Medicines API | `src/routes/medicine.routes.js`, `src/controllers/medicine.controller.js` | Implemented | CRUD, search, validation, stock availability, earliest eligible batch/date, and expired-stock hold fields are implemented |
@@ -170,7 +170,7 @@ Before writing new code, Member 3 should note what **already exists** in `Medixm
 - **FR-CAT-04 (Optional Update Category):** If required by UI, `admin` users may update a category's name/description (`PUT /api/categories/:id`) with uniqueness validation.
 
 ### 4.2 Medicine Catalogue Management (`FR-MED`)
-- **FR-MED-01 (List & Search Medicines — Proposal FR02):** Authenticated users shall list medicines with pagination (`page`, `limit`), sorting (`sortBy` whitelist, `sortOrder`), category filter (`category_id`), case-insensitive active filter (`is_active=true|false|all`, default `true`), and case-insensitive partial search matching `name`, `generic_name`, or `brand` (`GET /api/medicines?search=...` or alias `?q=...`).
+- **FR-MED-01 (List & Search Medicines — Proposal FR02):** Authenticated users shall list medicines with pagination (`page`, `limit`), sorting (`sortBy` whitelist, `sortOrder`), category filter (`category_id`), case-insensitive active filter (`is_active=true|false|all`, default `true`), and case-insensitive partial search matching `name`, `generic_name`, or `brand` (`GET /api/medicines?search=...`).
 - **FR-MED-02 (Calculated Available Stock):** Each medicine returned by `GET /api/medicines` and `GET /api/medicines/:id` shall include server-calculated fields aggregated from `batches`:
   - `available_stock`: `COALESCE(SUM(current_quantity), 0)` where `is_active = TRUE`, `current_quantity > 0`, and `expiry_date >= CURRENT_DATE`.
   - `earliest_batch_number`: the batch number for the eligible batch with the earliest expiry date (`null` if none).
@@ -345,7 +345,7 @@ All endpoints require `Authorization: Bearer <jwt_token>` and return the standar
 | `404` | `RESOURCE_NOT_FOUND` | Medicine, category, supplier, batch, or alert ID not found |
 | `409` | `DUPLICATE_ENTRY` | Duplicate category name, medicine `(name, strength)`, or batch `(medicine_id, batch_number)` |
 | `400` | `VALIDATION_ERROR` | Missing required fields, negative prices, `quantity <= 0`, non-future `expiry_date`, inactive reference |
-| `422` | `STOCK_INSUFFICIENT` | Return or adjustment tries to deduct more than `current_quantity` | (proposed only)
+| `422` | `STOCK_INSUFFICIENT` | Return or adjustment tries to deduct more than `current_quantity` (proposed only) |
 
 ### 5.3 Software Interfaces with Other Members
 - **Member 4 (`sale.service.js`):** Queries `batches` with `FOR UPDATE` locking ordered by `expiry_date ASC, id ASC`, excluding `is_active = FALSE`, `current_quantity = 0`, and `expiry_date < CURRENT_DATE`. Decrements `batches.current_quantity` and inserts `sale_items.batch_id`.
@@ -434,7 +434,7 @@ erDiagram
 - `batches`: `REFERENCES medicines(id) ON DELETE RESTRICT`, `REFERENCES suppliers(id) ON DELETE RESTRICT`, `CHECK (initial_quantity > 0)`, `CHECK (current_quantity >= 0)`, `CHECK (purchase_price >= 0)`, `CHECK (selling_price >= 0)`, `CONSTRAINT uq_medicine_batch UNIQUE (medicine_id, batch_number)`, partial FEFO index `idx_batches_fefo ON batches(medicine_id, expiry_date, current_quantity) WHERE current_quantity > 0 AND is_active = TRUE`, indexes on `expiry_date` and `supplier_id`.
 - `alerts`: `CHECK (alert_type IN ('expiry_warning', 'expired', 'low_stock', 'credit_overdue', 'birthday'))`, `CHECK (severity IN ('info', 'warning', 'danger'))`, partial index `idx_alerts_active ON alerts(alert_type, is_resolved, created_at) WHERE is_resolved = FALSE`.
 
-### 6.3 Proposed Extension Migration (`06_create_inventory_extensions.sql`, only if approved)
+### 6.3 Proposed Extension Migration (`11_create_inventory_extensions.sql`, only if approved)
 - **`supplier_returns`:** `id`, `batch_id FK`, `supplier_id FK`, `quantity CHECK (> 0)`, `unit_cost NUMERIC(10,2)`, `return_date DATE`, `reference_no VARCHAR(50)`, `idempotency_key VARCHAR(100) UNIQUE`, `notes TEXT`, `recorded_by INT FK users(id)`, `created_at TIMESTAMPTZ`.
 - **`stock_adjustments`:** `id`, `batch_id FK`, `quantity_delta INT CHECK (quantity_delta <> 0)`, `previous_quantity INT`, `new_quantity INT CHECK (new_quantity >= 0)`, `reason VARCHAR(30)`, `notes TEXT`, `recorded_by INT FK users(id)`, `created_at TIMESTAMPTZ`.
 - **Unique partial index on `medicines` for NULL strength safety:** Consider `CREATE UNIQUE INDEX IF NOT EXISTS uq_medicines_name_strength_ci ON medicines (LOWER(name), COALESCE(LOWER(strength), ''));` to prevent duplicate medicines when `strength` is `NULL`.
@@ -481,7 +481,7 @@ To avoid confusion across teammates, the **live repository schema & `docs/api/co
 | Alert type | `alerts.type` (`expiry`, `low_stock`) | `alerts.alert_type` (`expiry_warning`, `expired`, `low_stock`, `credit_overdue`, `birthday`) |
 | Alert read flag | `alerts.is_read` | `alerts.is_resolved` (+ `resolved_at`) |
 | Mark alert handled | `PUT /api/alerts/:id/read` | `PATCH /api/alerts/:id/resolve` |
-| Medicine search query | `?q=para` | `?search=para` *(recommend accepting `?q=` as fallback alias)* |
+| Medicine search query | `?search=para` | `?search=para` |
 | Response envelope | `{ success, message }` | `{ success, data, meta }` / `{ success, error: { code, message, details, timestamp } }` |
 
 ---

@@ -255,7 +255,7 @@ async function runExpiryEngineTests() {
     assert.strictEqual(pharmTriggerRes.body.error.code, 'AUTH_FORBIDDEN_ROLE');
 
     console.log('\n====================================================');
-    console.log(' Fixture-scoped expiry alert integration tests passed.');
+    console.log(' Full-catalog expiry alert integration tests passed.');
     console.log('====================================================');
   } finally {
     try {
@@ -270,7 +270,7 @@ if (require.main === module) {
   runExpiryEngineTests()
     .then(() => process.exit(0))
     .catch((err) => {
-      console.error('\n[TEST FAILED] Fixture-scoped expiry alert test error:', err.message);
+      console.error('\n[TEST FAILED] Full-catalog expiry alert test error:', err.message);
       process.exit(1);
     });
 }

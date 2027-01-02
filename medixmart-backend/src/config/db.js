@@ -16,7 +16,13 @@ const devSuite = [
 ].some(name => launchedPath === path.join(integrationDirectory, name));
 const posSuite = launchedPath === path.join(integrationDirectory, 'customer_credit_checkout.test.js')
   && process.env.POS_CREDIT_TEST === '1' && /^postest_[0-9a-f]{10}$/.test(config.db.database);
-const isTestProcess = isIntegrationScript && !devSuite && !posSuite;
+const importTestPath = path.resolve(__dirname, '../../../scripts/data-import/import.test.js').toLowerCase();
+const isStockImportScript = launchedPath === importTestPath;
+const stockSuite = isStockImportScript && (
+  process.env.STOCK_IMPORT_TEST === '1' ||
+  (process.env.STOCK_SCHEMA_TEST === '1' && /^csvtest_[0-9a-f]{10}$/.test(config.db.database))
+);
+const isTestProcess = (isIntegrationScript && !devSuite && !posSuite) || (isStockImportScript && !stockSuite);
 const integrationMode = optInValue === '1';
 
 if ((optInValue !== undefined && optInValue !== '1') || (isTestProcess && !integrationMode)) {
@@ -79,7 +85,7 @@ const pool = new Pool({
   options: `-c timezone=${config.business.timezone}`
 });
 
-if (!integrationMode && !devSuite && !posSuite &&
+if (!integrationMode && !devSuite && !posSuite && !stockSuite &&
     (process.env.NODE_ENV === 'test' || process.env.NODE_TEST_CONTEXT !== undefined)) {
   // Allow test modules to import configuration without opening an unapproved connection.
   pool.connect = () => {

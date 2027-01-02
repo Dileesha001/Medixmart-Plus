@@ -348,6 +348,7 @@ const listExpiringBatches = async (req, res) => {
       ${BATCH_SELECT_COLUMNS},
       (b.expiry_date - $1::date)::int AS days_to_expiry,
       CASE
+        WHEN b.current_quantity = 0 THEN 'depleted'
         WHEN b.expiry_date < $1::date THEN 'expired'
         ELSE 'expiring_soon'
       END AS expiry_status,
@@ -517,7 +518,7 @@ const createBatch = async (req, res) => {
   } else {
     parsedQuantity = Number(quantityText);
     if (!Number.isSafeInteger(parsedQuantity) || parsedQuantity <= 0 || parsedQuantity > MAX_INT) {
-      errors.push({ field: 'initial_quantity', message: 'Quantity must be greater than zero.' });
+      errors.push({ field: 'initial_quantity', message: `Quantity must be between 1 and ${MAX_INT}.` });
     }
   }
 

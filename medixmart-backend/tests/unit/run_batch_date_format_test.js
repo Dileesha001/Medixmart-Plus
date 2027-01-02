@@ -125,6 +125,10 @@ async function expectCreateFailure(mode, expectedField, originalError = null) {
 }
 
 async function testBatchNumericTypeValidation() {
+  await assert.rejects(
+    controller.createBatch({ body: { ...validCreateRequest.body, initial_quantity: 2147483648 } }, response()),
+    error => error.details.some(d => d.field === 'initial_quantity' && d.message.includes('2147483647'))
+  );
   const invalidValues = [[9], { toString: () => '9' }, true];
   for (const field of ['medicine_id', 'supplier_id', 'initial_quantity', 'purchase_price', 'selling_price']) {
     for (const value of invalidValues) {
@@ -186,6 +190,9 @@ async function run() {
   assert.match(expiringListQuery.sql, /b\.expiry_date <= \(\$\d+::date \+ \(\$\d+::int \* INTERVAL '1 month'\)\)/);
   console.log('[PASS] GET /api/batches returns date-only strings and formats both SQL fields');
 
+  calls = [];
+  await controller.listExpiringBatches({ query: { include_empty: 'true', include_expired: 'true' } }, response());
+  assert.match(calls[0].sql, /WHEN b\.current_quantity = 0 THEN 'depleted'\s+WHEN b\.expiry_date </);
   calls = [];
   const expiringRes = response();
   await controller.listExpiringBatches({ query: {} }, expiringRes);

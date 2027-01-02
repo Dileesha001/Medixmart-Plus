@@ -148,6 +148,7 @@ async function run() {
   const expiredPage = await pharm('get', '/api/batches/expiring')
     .query({ supplier_id: supplierId, include_expired: true, include_empty: true }).expect(200);
   assert.deepEqual(ids(expiredPage.body.data), [late.id, early.id]);
+  assert.equal(expiredPage.body.data[0].expiry_status, 'depleted');
   await admin('patch', supplierPath + '/deactivate').expect(200);
   assert.deepEqual(await suppliers('true'), []);
   assert.deepEqual(await suppliers('false'), [supplierId]);
