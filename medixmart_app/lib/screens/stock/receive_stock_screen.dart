@@ -29,9 +29,13 @@ class ReceiveStockScreen extends StatefulWidget {
     super.key,
     this.showMenuButton = false,
     this.onOpenDrawer,
+    this.initialMedicine,
+    this.onInitialMedicineHandled,
   });
   final bool showMenuButton;
   final VoidCallback? onOpenDrawer;
+  final MedicineModel? initialMedicine;
+  final VoidCallback? onInitialMedicineHandled;
   @override
   State<ReceiveStockScreen> createState() => _ReceiveStockScreenState();
 }
@@ -51,6 +55,35 @@ class _ReceiveStockScreenState extends State<ReceiveStockScreen> {
   MmShortcutController? _shortcutController;
   VoidCallback? _unregisterShortcuts;
   DateTime get _today => DateUtils.dateOnly(DateTime.now());
+
+  @override
+  void initState() {
+    super.initState();
+    _applyInitialMedicine(widget.initialMedicine);
+  }
+
+  @override
+  void didUpdateWidget(covariant ReceiveStockScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialMedicine != null &&
+        widget.initialMedicine?.id != oldWidget.initialMedicine?.id) {
+      _applyInitialMedicine(widget.initialMedicine);
+    }
+  }
+
+  void _applyInitialMedicine(MedicineModel? med) {
+    if (med == null || _saving) return;
+    _medicine = med;
+    _price.text = med.sellingPrice.toStringAsFixed(2);
+    _error = null;
+    if (widget.onInitialMedicineHandled != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          widget.onInitialMedicineHandled?.call();
+        }
+      });
+    }
+  }
 
   @override
   void didChangeDependencies() {

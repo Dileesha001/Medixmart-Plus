@@ -32,7 +32,7 @@ Before dispatching a birthday greeting, `birthdayJob.js` must insert into `custo
 
 ## 3. Production Guard for Development/Test Endpoints (`src/middleware/devOnly.js`)
 
-All routes under `/api/test/*` (including `/api/test/send-birthday`) are gated by `devOnly` in `src/app.js`:
+All routes under `/api/test/*` (including `POST /api/test/birthday`) are gated by `devOnly` in `src/app.js`:
 - When `NODE_ENV === 'production'`, any request to `/api/test/*` is immediately rejected with `403 Forbidden` (`DEV_ENDPOINT_DISABLED`).
 - In development/test environments, requests pass through to mounted test routers (or 404 if unmounted).
 

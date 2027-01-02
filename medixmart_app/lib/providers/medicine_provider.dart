@@ -103,14 +103,74 @@ class MedicineProvider extends ChangeNotifier {
   bool get hasLoadedSelector => _hasLoadedSelector;
   String? get selectorError => _selectorError;
 
-  /// Resolves a medicine by [id] from the active selector cache or loaded catalog.
+  MedicineModel _enrichCategoryName(MedicineModel medicine) {
+    if (medicine.categoryName != null &&
+        medicine.categoryName!.trim().isNotEmpty) {
+      return medicine;
+    }
+    for (final category in _categories) {
+      if (category.id == medicine.categoryId) {
+        return medicine.copyWith(categoryName: category.name);
+      }
+    }
+    return medicine;
+  }
+
+  /// Returns [medicine] with `categoryName` resolved from [_categories] (or a
+  /// matching cached record with the same `categoryId`) when missing, without
+  /// replacing stock, status, or FEFO fields.
+  MedicineModel enrichCategoryName(MedicineModel medicine) {
+    final enriched = _enrichCategoryName(medicine);
+    if (enriched.categoryName != null &&
+        enriched.categoryName!.trim().isNotEmpty) {
+      return enriched;
+    }
+    final cached = findById(medicine.id);
+    if (cached != null &&
+        cached.categoryId == medicine.categoryId &&
+        cached.categoryName != null &&
+        cached.categoryName!.trim().isNotEmpty) {
+      return medicine.copyWith(categoryName: cached.categoryName);
+    }
+    return enriched;
+  }
+
+  /// Reconciles an already-cached catalog/selector entry for [medicine.id]
+  /// with a fresher snapshot (e.g., from a Dashboard Watchlist handoff)
+  /// without issuing a network call or inserting rows outside the active page.
+  MedicineModel reconcileMedicine(MedicineModel medicine) {
+    final enriched = enrichCategoryName(medicine);
+    var changed = false;
+
+    final medIndex = _medicines.indexWhere((m) => m.id == enriched.id);
+    if (medIndex != -1) {
+      final updated = List<MedicineModel>.from(_medicines);
+      updated[medIndex] = enriched;
+      _medicines = List.unmodifiable(updated);
+      changed = true;
+    }
+
+    final selIndex =
+        _selectableMedicines.indexWhere((m) => m.id == enriched.id);
+    if (selIndex != -1) {
+      _syncSelectableCache(enriched);
+      changed = true;
+    }
+
+    if (changed) {
+      _safeNotify();
+    }
+    return enriched;
+  }
+
+  /// Resolves a medicine by [id] from the loaded catalog or active selector cache.
   MedicineModel? findById(int? id) {
     if (id == null) return null;
-    for (final medicine in _selectableMedicines) {
-      if (medicine.id == id) return medicine;
-    }
     for (final medicine in _medicines) {
-      if (medicine.id == id) return medicine;
+      if (medicine.id == id) return _enrichCategoryName(medicine);
+    }
+    for (final medicine in _selectableMedicines) {
+      if (medicine.id == id) return _enrichCategoryName(medicine);
     }
     return null;
   }
@@ -314,6 +374,30 @@ class MedicineProvider extends ChangeNotifier {
       }
 
       _medicines = List.unmodifiable(response.items);
+      if (_selectableMedicines.isNotEmpty && response.items.isNotEmpty) {
+        final byId = <int, MedicineModel>{
+          for (final item in response.items) item.id: item,
+        };
+        var updatedSelectable = false;
+        final refreshedSelectable = <MedicineModel>[];
+        for (final existing in _selectableMedicines) {
+          final fresh = byId[existing.id];
+          if (fresh != null) {
+            updatedSelectable = true;
+            if (fresh.isActive) {
+              refreshedSelectable.add(_enrichCategoryName(fresh));
+            }
+          } else {
+            refreshedSelectable.add(existing);
+          }
+        }
+        if (updatedSelectable) {
+          refreshedSelectable.sort(
+            (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+          );
+          _selectableMedicines = List.unmodifiable(refreshedSelectable);
+        }
+      }
       _pagination = response.pagination;
       _currentPage = response.pagination.page;
       _hasLoadedOnce = true;
@@ -377,11 +461,12 @@ class MedicineProvider extends ChangeNotifier {
   }
 
   void _syncSelectableCache(MedicineModel medicine) {
+    final enriched = _enrichCategoryName(medicine);
     final next = _selectableMedicines
-        .where((item) => item.id != medicine.id)
+        .where((item) => item.id != enriched.id)
         .toList();
-    if (medicine.isActive) {
-      next.add(medicine);
+    if (enriched.isActive) {
+      next.add(enriched);
       next.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     }
     _selectableMedicines = List.unmodifiable(next);

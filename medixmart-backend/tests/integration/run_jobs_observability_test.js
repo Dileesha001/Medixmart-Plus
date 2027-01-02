@@ -14,6 +14,7 @@ const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 const app = require('../../src/app');
 const db = require('../../src/config/db');
+const config = require('../../src/config/environment');
 const applySchema = require('../../src/sql/init_db');
 const assertIntegrationDatabase = require('./helpers/databaseSafety');
 const expiryJob = require('../../src/jobs/expiryJob');
@@ -43,6 +44,10 @@ const cleanupFixtures = async ({ users, customers, messageLogs }) => {
     }
     await client.query('DELETE FROM customer_message_logs WHERE id = ANY($1::int[]) AND customer_id = ANY($2::int[])',
       [messageLogs, customers]);
+    await client.query(
+      "DELETE FROM alerts WHERE reference_table = 'customers' AND reference_id = ANY($1::int[]) AND alert_type = 'birthday'",
+      [customers]
+    );
     await client.query('DELETE FROM customers WHERE id = ANY($1::int[])', [customers]);
     await client.query('DELETE FROM users WHERE id = ANY($1::int[])', [users]);
     await client.query('COMMIT');
@@ -156,45 +161,80 @@ const runTests = async () => {
     const prodTestRes = await request(server, 'POST', '/api/test/send-birthday', {});
     assert.strictEqual(prodTestRes.status, 403, 'Production mode must block /api/test/* with 403');
     assert.strictEqual(prodTestRes.body.error.code, 'DEV_ENDPOINT_DISABLED');
+    const prodBirthday = await request(server, 'POST', '/api/test/birthday', null, adminToken);
+    assert.strictEqual(prodBirthday.status, 403);
+    assert.strictEqual(prodBirthday.body.error.code, 'DEV_ENDPOINT_DISABLED');
 
     process.env.NODE_ENV = originalNodeEnv || 'development';
     const devTestRes = await request(server, 'POST', '/api/test/send-birthday', {});
     assert.strictEqual(devTestRes.status, 404, 'Non-production should pass devOnly guard and hit 404 when unmounted');
+    assert.strictEqual((await request(server, 'POST', '/api/test/birthday')).status, 401);
+    assert.strictEqual(
+      (await request(server, 'POST', '/api/test/birthday', null, pharmToken)).status, 403
+    );
     console.log('      Passed: devOnly middleware blocks /api/test/* in production.\n');
 
     // 4. Duplicate birthday messaging guard
     console.log('[4/5] Testing database-level same-day duplicate birthday greeting guard...');
     const custRes = await db.query(
       `INSERT INTO customers (name, phone, date_of_birth)
-       VALUES ($1, $2, CURRENT_DATE)
+       VALUES ($1, $2, timezone($3, CURRENT_TIMESTAMP)::date)
        RETURNING id`,
-      [`BirthdayCust ${runId}`, `071${crypto.randomInt(10000000).toString().padStart(7, '0')}`]
+      [`BirthdayCust ${runId}`, `071${crypto.randomInt(10000000).toString().padStart(7, '0')}`, config.business.timezone]
     );
     const custId = custRes.rows[0].id;
     fixtures.customers.push(custId);
 
-    // First greeting on today's date succeeds
+    const runBirthday = () => request(server, 'POST', '/api/test/birthday', null, adminToken);
+    const firstRun = await runBirthday();
+    assert.strictEqual(firstRun.status, 200);
+    assert.ok(firstRun.body.data.remindersCreated >= 1);
+    const repeat = await runBirthday();
+    assert.strictEqual(repeat.status, 200);
+    assert.strictEqual(repeat.body.data.remindersCreated, 0);
+    const alerts = await db.query(
+      `SELECT count(*)::int AS total FROM alerts
+       WHERE alert_type = 'birthday' AND reference_table = 'customers' AND reference_id = $1
+         AND timezone($2, created_at)::date = timezone($2, CURRENT_TIMESTAMP)::date`,
+      [custId, config.business.timezone]
+    );
+    assert.strictEqual(alerts.rows[0].total, 1);
+
+    const originalGetClient = db.getClient;
+    try {
+      db.getClient = async () => { throw new AggregateError([]); };
+      const failed = await runBirthday();
+      assert.strictEqual(failed.status, 500);
+      assert.strictEqual(failed.body.error.code, 'BIRTHDAY_CHECK_FAILED');
+      assert.strictEqual(failed.body.error.message, 'Could not check customer birthdays.');
+    } finally {
+      db.getClient = originalGetClient;
+    }
+
+    // FCM is accepted while invalid channels and cross-channel duplicates are rejected.
     const firstMessage = await db.query(
       `INSERT INTO customer_message_logs (customer_id, message_type, channel, sent_date, status, message_preview)
-       VALUES ($1, 'birthday', 'sms', CURRENT_DATE, 'sent', 'Happy Birthday!') RETURNING id`,
+       VALUES ($1, 'birthday', 'fcm', CURRENT_DATE, 'sent', 'Happy Birthday!') RETURNING id`,
       [custId]
     );
     fixtures.messageLogs.push(firstMessage.rows[0].id);
 
-    // Second greeting on the same date must be rejected by uq_customer_message_per_day (23505)
-    let duplicateRejected = false;
-    try {
-      const secondMessage = await db.query(
+    await assert.rejects(
+      db.query(
+        `INSERT INTO customer_message_logs (customer_id, message_type, channel, sent_date)
+         VALUES ($1, 'birthday', 'invalid', CURRENT_DATE + 1)`,
+        [custId]
+      ),
+      { code: '23514', constraint: 'customer_message_logs_channel_check' }
+    );
+    await assert.rejects(
+      db.query(
         `INSERT INTO customer_message_logs (customer_id, message_type, channel, sent_date, status, message_preview)
          VALUES ($1, 'birthday', 'sms', CURRENT_DATE, 'sent', 'Happy Birthday Again!') RETURNING id`,
         [custId]
-      );
-      fixtures.messageLogs.push(secondMessage.rows[0].id);
-    } catch (err) {
-      assert.strictEqual(err.code, '23505', `Expected unique_violation 23505, got ${err.code}`);
-      duplicateRejected = true;
-    }
-    assert.strictEqual(duplicateRejected, true, 'Duplicate same-day birthday greeting must be blocked');
+      ),
+      { code: '23505', constraint: 'uq_customer_message_per_day' }
+    );
     console.log('      Passed: uq_customer_message_per_day blocked duplicate birthday greeting.\n');
 
     // 5. Graceful shutdown sequence

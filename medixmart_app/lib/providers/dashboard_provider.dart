@@ -813,7 +813,10 @@ class DashboardProvider extends ChangeNotifier {
 
     final now = _clock().toLocal();
     final todayStart = DateTime(now.year, now.month, now.day);
-    final sevenMonthsAhead = DateTime(now.year, now.month + 7, now.day);
+    final sevenMonthsAhead = MedicineModel.addCalendarMonthsClamped(
+      todayStart,
+      7,
+    );
 
     final candidates = <_WatchlistCandidate>[];
 

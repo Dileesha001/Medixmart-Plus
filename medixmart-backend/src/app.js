@@ -20,6 +20,7 @@ const customerRoutes = require('./routes/customer.routes');
 const jobRoutes = require('./routes/job.routes');
 const adminRoutes = require('./routes/admin.routes');
 const devOnly = require('./middleware/devOnly');
+const birthdayTestRoutes = require('./routes/birthdayTest.routes');
 const notFoundHandler = require('./middleware/notFound');
 const errorHandler = require('./middleware/error');
 
@@ -146,7 +147,7 @@ app.use('/api/jobs', jobRoutes);
 app.use('/api/admin', adminRoutes);
 
 // Guard any development/test endpoints (/api/test/*) against production exposure
-app.use('/api/test', devOnly);
+app.use('/api/test', devOnly, birthdayTestRoutes);
 
 // 404 Catch-All Handler
 app.use(notFoundHandler);

@@ -9,6 +9,7 @@ import '../../config/app_theme.dart';
 import '../../models/admin_models.dart';
 import '../../models/alert_model.dart';
 import '../../models/dashboard_models.dart';
+import '../../models/medicine_model.dart';
 import '../../models/sale_model.dart';
 import '../../providers/admin_workspace_provider.dart';
 import '../../providers/alert_provider.dart';
@@ -72,6 +73,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   final MmShortcutController _shortcutController = MmShortcutController();
   DashboardProvider? _dashboardProvider;
   bool _pendingOpenAddMedicine = false;
+  MedicineModel? _pendingDetailMedicine;
+  MedicineModel? _pendingReceiveMedicine;
   bool _dashboardSyncQueued = false;
   bool _isShortcutsOverlayOpen = false;
   bool _pendingSlashFocus = false;
@@ -690,11 +693,34 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     setState(() => _pendingOpenAddMedicine = false);
                   }
                 },
+                initialDetailMedicine: _pendingDetailMedicine,
+                onInitialDetailHandled: () {
+                  if (mounted && _pendingDetailMedicine != null) {
+                    setState(() => _pendingDetailMedicine = null);
+                  }
+                },
+                onReceiveBatch: (medicine) {
+                  if (_readCriticalMutationPending()) {
+                    _showWorkflowFeedback(
+                      context,
+                      'Please wait for the current request to complete.',
+                    );
+                    return;
+                  }
+                  setState(() => _pendingReceiveMedicine = medicine);
+                  _selectNavItem('receive_batches');
+                },
               );
             } else if (selectedNavId == 'receive_batches') {
               mainArea = ReceiveStockScreen(
                 showMenuButton: !showPermanentSidebar,
                 onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+                initialMedicine: _pendingReceiveMedicine,
+                onInitialMedicineHandled: () {
+                  if (mounted && _pendingReceiveMedicine != null) {
+                    setState(() => _pendingReceiveMedicine = null);
+                  }
+                },
               );
             } else if (selectedNavId == 'suppliers') {
               mainArea = SuppliersScreen(
@@ -765,7 +791,31 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     }
                   }
                 },
-                onWatchlistRowTap: (_) => _selectNavItem('medicines'),
+                onWatchlistRowTap: (item) {
+                  if (_readCriticalMutationPending()) {
+                    _showWorkflowFeedback(
+                      context,
+                      'Please wait for the current request to complete.',
+                    );
+                    return;
+                  }
+                  final dashboard = context.read<DashboardProvider>();
+                  final medProvider = context.read<MedicineProvider?>();
+                  MedicineModel? resolved;
+                  if (item.medicineId != null) {
+                    for (final med in dashboard.watchlistMedicines) {
+                      if (med.id == item.medicineId) {
+                        resolved = med;
+                        break;
+                      }
+                    }
+                    resolved ??= medProvider?.findById(item.medicineId);
+                  }
+                  if (resolved != null) {
+                    setState(() => _pendingDetailMedicine = resolved);
+                  }
+                  _selectNavItem('medicines');
+                },
                 onReceiveBatch: () => _selectNavItem('receive_batches'),
                 onAddMedicine: () {
                   setState(() => _pendingOpenAddMedicine = true);

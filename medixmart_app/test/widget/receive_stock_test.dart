@@ -7,6 +7,7 @@ import 'package:medixmart_app/services/medicine_service.dart';
 import 'package:medixmart_app/services/supplier_service.dart';
 import 'package:medixmart_app/services/api_client.dart';
 import 'package:medixmart_app/models/api_exception.dart';
+import 'package:medixmart_app/models/medicine_model.dart';
 import 'package:medixmart_app/widgets/mm_date_picker_field.dart';
 import 'package:medixmart_app/screens/stock/receive_stock_screen.dart';
 
@@ -140,4 +141,55 @@ void main() {
       expect(value('batch_number'), isEmpty);
     });
   }
+
+  testWidgets('ReceiveStockScreen pre-selects initialMedicine and selling price',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 812);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final api = _Api();
+    var handledCount = 0;
+    const preselected = MedicineModel(
+      id: 2,
+      categoryId: 1,
+      categoryName: 'Antibiotics',
+      name: 'Amoxicillin 250mg Cap',
+      sellingPrice: 450.0,
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiClient>.value(value: api),
+          ChangeNotifierProvider(
+            create: (_) => MedicineProvider(service: MedicineService(api)),
+          ),
+          ChangeNotifierProvider(
+            create: (_) => SupplierProvider(service: SupplierService(api)),
+          ),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: ReceiveStockScreen(
+              initialMedicine: preselected,
+              onInitialMedicineHandled: () => handledCount++,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(handledCount, 1);
+    expect(find.text('Amoxicillin 250mg Cap'), findsOneWidget);
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('selling_price')))
+          .controller!
+          .text,
+      '450.00',
+    );
+  });
 }

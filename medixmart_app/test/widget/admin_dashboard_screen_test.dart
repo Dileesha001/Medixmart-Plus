@@ -360,6 +360,9 @@ void main() {
                 medicineProvider ??
                 MedicineProvider(service: _StubMedicineService()),
           ),
+          ChangeNotifierProvider<SupplierProvider>(
+            create: (_) => SupplierProvider(service: _StubSupplierService()),
+          ),
           if (posProvider != null)
             ChangeNotifierProvider<PosProvider>.value(value: posProvider),
         ],
@@ -1235,7 +1238,7 @@ void main() {
       expect(dashboardProvider.selectedNavId, 'alerts');
       expect(alertProvider.typeFilter, AlertType.expiryWarning);
 
-      // 5. Watchlist row tap -> Medicines screen
+      // 5. Watchlist row tap -> Medicines screen + opens Medicine Detail dialog
       await tester.tap(find.text('Dashboard'));
       await tester.pumpAndSettle();
       await tester.ensureVisible(
@@ -1245,6 +1248,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(dashboardProvider.selectedNavId, 'medicines');
       expect(find.text('Shell Catalog Panadol'), findsOneWidget);
+      expect(find.byKey(const Key('medicine_detail_dialog')), findsOneWidget);
+      expect(find.text('Watchlist Panadol 500mg'), findsWidgets);
+
+      // Receive Batch from Medicine Detail switches to Receive Batches with medicine pre-selected
+      await tester.tap(find.byKey(const Key('medicine_detail_receive_batch')));
+      await tester.pumpAndSettle();
+      expect(dashboardProvider.selectedNavId, 'receive_batches');
+      expect(find.text('Watchlist Panadol 500mg'), findsWidgets);
 
       await tester.pumpWidget(const SizedBox.shrink());
       dashboardProvider.dispose();
@@ -1908,6 +1919,167 @@ void main() {
       expect(salesFetches, greaterThan(initialSales));
       expect(medicineFetches, greaterThan(initialMedicines));
       expect(alertService.summaryFetchCount, greaterThan(initialAlerts));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      dashboardProvider.dispose();
+      alertProvider.dispose();
+      authProvider.dispose();
+    });
+
+    testWidgets(
+        'Watchlist drilldown preserves updated stock, status, and FEFO data after catalog was already cached earlier',
+        (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var currentMedicines = <MedicineModel>[
+        MedicineModel(
+          id: 501,
+          categoryId: 1,
+          categoryName: 'Analgesics',
+          name: 'Paracetamol 500mg',
+          genericName: 'Acetaminophen',
+          brand: 'Panadol',
+          dosageForm: 'Tablet',
+          strength: '500mg',
+          sellingPrice: 120.0,
+          costPrice: 80.0,
+          reorderLevel: 10,
+          availableStock: 15,
+          earliestBatchNumber: 'B-OLD-01',
+          earliestExpiryDate: DateTime(2028, 6, 15),
+        ),
+      ];
+
+      final medicineService = _LiveFakeMedicineService(
+        onFetchMedicines: () async => PaginatedResponse(
+          items: currentMedicines,
+          pagination: PaginationMeta(
+            page: 1,
+            limit: 50,
+            totalRecords: currentMedicines.length,
+            totalPages: 1,
+            hasNextPage: false,
+            hasPrevPage: false,
+          ),
+        ),
+      );
+      final saleService = _LiveFakeSaleService(
+        onFetchSales: (_) async => const PaginatedResponse(
+          items: [],
+          pagination: PaginationMeta.empty(limit: 100),
+        ),
+      );
+      final alertService = _LiveFakeAlertService(
+        summary: const AlertSummary(
+          totalActive: 0,
+          dangerCount: 0,
+          warningCount: 0,
+          infoCount: 0,
+          expiredCount: 0,
+          expiringSoonCount: 0,
+          lowStockCount: 0,
+        ),
+        alerts: const [],
+      );
+
+      final authProvider = createAuthenticatedAdmin();
+      final dashboardProvider = DashboardProvider(
+        saleService: saleService,
+        medicineService: medicineService,
+        clock: () => fixedNow,
+        autoRefreshInterval: null,
+      );
+      final medicineProvider = MedicineProvider(service: medicineService);
+      final alertProvider = AlertProvider(service: alertService);
+
+      await tester.pumpWidget(
+        buildLiveDashboardApp(
+          authProvider: authProvider,
+          dashboardProvider: dashboardProvider,
+          alertProvider: alertProvider,
+          medicineProvider: medicineProvider,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Visit Medicines first so MedicineProvider caches 15 Units + B-OLD-01
+      await tester.tap(find.text('Medicines'));
+      await tester.pumpAndSettle();
+      expect(medicineProvider.hasLoadedOnce, isTrue);
+      expect(find.text('15 Units'), findsOneWidget);
+      expect(find.text('B-OLD-01 · Exp 2028-06'), findsOneWidget);
+
+      // 2. Stock depletes to 0 units with updated FEFO batch (and omitted
+      // category_name to verify category enrichment without replacing stock)
+      currentMedicines = <MedicineModel>[
+        MedicineModel(
+          id: 501,
+          categoryId: 1,
+          categoryName: null,
+          name: 'Paracetamol 500mg',
+          genericName: 'Acetaminophen',
+          brand: 'Panadol',
+          dosageForm: 'Tablet',
+          strength: '500mg',
+          sellingPrice: 120.0,
+          costPrice: 80.0,
+          reorderLevel: 10,
+          availableStock: 0,
+          earliestBatchNumber: 'B-DEP-02',
+          earliestExpiryDate: DateTime(2027, 2, 10),
+        ),
+      ];
+
+      // 3. Return to Dashboard -> refreshes Watchlist -> tap updated row
+      await tester.tap(find.text('Dashboard'));
+      await tester.pumpAndSettle();
+      expect(find.text('00 Units'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Paracetamol 500mg').first);
+      await tester.tap(find.text('Paracetamol 500mg').first);
+      await tester.pumpAndSettle();
+
+      // 4. Medicine Detail renders fresh stock, status, FEFO, and enriched category
+      final detailDialog = find.byKey(const Key('medicine_detail_dialog'));
+      expect(detailDialog, findsOneWidget);
+      expect(
+        find.descendant(of: detailDialog, matching: find.text('00 Units')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: detailDialog, matching: find.text('15 Units')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: detailDialog, matching: find.text('Out of Stock')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: detailDialog, matching: find.text('B-DEP-02')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: detailDialog, matching: find.text('2027-02-10')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: detailDialog, matching: find.text('B-OLD-01')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: detailDialog, matching: find.text('Analgesics')),
+        findsOneWidget,
+      );
+
+      // Closing the modal also reflects the updated row in the catalog behind it
+      await tester.tap(find.byKey(const Key('medicine_detail_close')));
+      await tester.pumpAndSettle();
+      expect(find.text('00 Units'), findsOneWidget);
+      expect(find.text('Out of Stock'), findsOneWidget);
+      expect(find.text('15 Units'), findsNothing);
 
       await tester.pumpWidget(const SizedBox.shrink());
       dashboardProvider.dispose();
