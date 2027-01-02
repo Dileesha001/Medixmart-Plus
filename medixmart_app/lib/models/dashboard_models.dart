@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../config/app_assets.dart';
 import '../config/app_theme.dart';
+import '../services/report_service.dart';
 
 /// Semantic tones for [StatusBadge] and [AlertFeedItem].
 enum StatusTone {
@@ -123,6 +124,115 @@ class DashboardSalesAnalytics {
     this.isSalesTruncated = false,
     this.isCreditTruncated = false,
   });
+}
+
+/// Single medicine stock record parsed from `GET /api/reports/stock`.
+class DashboardStockItem {
+  final int? medicineId;
+  final String name;
+  final String category;
+  final int reorderLevel;
+  final int totalStock;
+  final int sellableStock;
+  final bool isLowStock;
+
+  const DashboardStockItem({
+    this.medicineId,
+    required this.name,
+    required this.category,
+    required this.reorderLevel,
+    required this.totalStock,
+    required this.sellableStock,
+    required this.isLowStock,
+  });
+
+  int get expiredStock =>
+      totalStock > sellableStock ? totalStock - sellableStock : 0;
+
+  bool get isExpiredHold => totalStock > 0 && sellableStock == 0;
+}
+
+/// Authoritative stock summary parsed from `GET /api/reports/stock`.
+class DashboardStockSnapshot {
+  final List<DashboardStockItem> items;
+  final Map<int, DashboardStockItem> byMedicineId;
+  final int medicineCount;
+  final int totalStockUnits;
+  final int sellableStockUnits;
+  final int lowStockCount;
+
+  const DashboardStockSnapshot({
+    required this.items,
+    required this.byMedicineId,
+    required this.medicineCount,
+    required this.totalStockUnits,
+    required this.sellableStockUnits,
+    required this.lowStockCount,
+  });
+
+  int get expiredStockUnits => totalStockUnits > sellableStockUnits
+      ? totalStockUnits - sellableStockUnits
+      : 0;
+
+  factory DashboardStockSnapshot.fromReport(ReportData report) {
+    final parsedItems = <DashboardStockItem>[];
+    final byId = <int, DashboardStockItem>{};
+
+    for (final row in report.rows) {
+      final id = _parseNullableInt(row['id']);
+      final reorderLevel = _parseInt(row['reorder_level']);
+      final totalStock = _parseInt(row['total_stock']);
+      final sellableStock = _parseInt(row['sellable_stock']);
+      final rawLowStock = row['low_stock'];
+      final isLowStock = rawLowStock is bool
+          ? rawLowStock
+          : sellableStock <= reorderLevel;
+
+      final item = DashboardStockItem(
+        medicineId: id,
+        name: (row['name']?.toString() ?? '').trim(),
+        category: (row['category']?.toString() ?? '').trim(),
+        reorderLevel: reorderLevel,
+        totalStock: totalStock,
+        sellableStock: sellableStock,
+        isLowStock: isLowStock,
+      );
+      parsedItems.add(item);
+      if (id != null && id > 0) {
+        byId[id] = item;
+      }
+    }
+
+    final medicineCount =
+        _parseNullableInt(report.totals['medicines']) ?? parsedItems.length;
+    final totalStockUnits =
+        _parseNullableInt(report.totals['total_stock']) ??
+            parsedItems.fold<int>(0, (sum, item) => sum + item.totalStock);
+    final sellableStockUnits =
+        _parseNullableInt(report.totals['sellable_stock']) ??
+            parsedItems.fold<int>(0, (sum, item) => sum + item.sellableStock);
+    final lowStockCount =
+        _parseNullableInt(report.totals['low_stock']) ??
+            parsedItems.where((item) => item.isLowStock).length;
+
+    return DashboardStockSnapshot(
+      items: List.unmodifiable(parsedItems),
+      byMedicineId: Map.unmodifiable(byId),
+      medicineCount: medicineCount,
+      totalStockUnits: totalStockUnits,
+      sellableStockUnits: sellableStockUnits,
+      lowStockCount: lowStockCount,
+    );
+  }
+
+  static int? _parseNullableInt(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
+    return int.tryParse(raw.toString().trim());
+  }
+
+  static int _parseInt(dynamic raw) => _parseNullableInt(raw) ?? 0;
 }
 
 /// Data model for an Inventory Watchlist table row (`10:107`).

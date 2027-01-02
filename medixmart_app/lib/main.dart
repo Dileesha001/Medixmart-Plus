@@ -18,6 +18,7 @@ import 'services/api_client.dart';
 import 'services/auth_service.dart';
 import 'services/customer_service.dart';
 import 'services/medicine_service.dart';
+import 'services/report_service.dart';
 import 'services/sale_service.dart';
 import 'services/staff_user_service.dart';
 import 'services/supplier_service.dart';
@@ -38,6 +39,7 @@ class MedixmartApp extends StatefulWidget {
   final PosProvider? posProvider;
   final SupplierProvider? supplierProvider;
   final CustomerService? customerService;
+  final ReportService? reportService;
 
   const MedixmartApp({
     super.key,
@@ -52,6 +54,7 @@ class MedixmartApp extends StatefulWidget {
     this.posProvider,
     this.supplierProvider,
     this.customerService,
+    this.reportService,
   });
 
   @override
@@ -77,6 +80,7 @@ class _MedixmartAppState extends State<MedixmartApp> {
   late final SupplierService _supplierService;
   late final SupplierProvider _supplierProvider;
   late final CustomerService _customerService;
+  late final ReportService _reportService;
 
   late final bool _ownsAuthProvider;
   late final bool _ownsDashboardProvider;
@@ -127,10 +131,12 @@ class _MedixmartAppState extends State<MedixmartApp> {
     _saleService = SaleService(_apiClient);
     _alertService = AlertService(_apiClient);
     _customerService = widget.customerService ?? CustomerService(_apiClient);
+    _reportService = widget.reportService ?? ReportService(_apiClient);
 
     _ownsDashboardProvider = widget.dashboardProvider == null;
     _dashboardProvider = widget.dashboardProvider ??
         DashboardProvider(
+          reportService: _reportService,
           saleService: _saleService,
           medicineService: _medicineService,
           alertService: _alertService,
@@ -261,6 +267,7 @@ class _MedixmartAppState extends State<MedixmartApp> {
           value: _supplierProvider,
         ),
         Provider<CustomerService>.value(value: _customerService),
+        Provider<ReportService>.value(value: _reportService),
       ],
       child: MaterialApp(
         navigatorKey: _navigatorKey,
