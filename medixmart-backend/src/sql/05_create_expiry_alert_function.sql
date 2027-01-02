@@ -18,8 +18,10 @@ DECLARE
 BEGIN
     v_target_interval := (p_months_ahead || ' months')::INTERVAL;
 
-    -- 1. Auto-resolve alerts for batches that are depleted (current_quantity = 0) or inactive
-    WITH resolved_depleted AS (
+    -- 1. Single-pass auto-resolution for:
+    --    (a) depleted (current_quantity = 0) or inactive batches
+    --    (b) 'expiry_warning' alerts whose batch has now reached actual expiration (expiry_date < CURRENT_DATE)
+    WITH resolved_alerts AS (
         UPDATE alerts a
         SET is_resolved = TRUE,
             resolved_at = CURRENT_TIMESTAMP
@@ -28,25 +30,14 @@ BEGIN
           AND a.reference_id = b.id
           AND a.is_resolved = FALSE
           AND a.alert_type IN ('expiry_warning', 'expired')
-          AND (b.current_quantity = 0 OR b.is_active = FALSE)
+          AND (
+              b.current_quantity = 0
+              OR b.is_active = FALSE
+              OR (a.alert_type = 'expiry_warning' AND b.expiry_date < CURRENT_DATE)
+          )
         RETURNING a.id
     )
-    SELECT COUNT(*)::INT INTO v_resolved_count FROM resolved_depleted;
-
-    -- 2. Auto-resolve old 'expiry_warning' alerts for batches that have now reached actual expiration (expiry_date < CURRENT_DATE)
-    WITH resolved_graduated AS (
-        UPDATE alerts a
-        SET is_resolved = TRUE,
-            resolved_at = CURRENT_TIMESTAMP
-        FROM batches b
-        WHERE a.reference_table = 'batches'
-          AND a.reference_id = b.id
-          AND a.is_resolved = FALSE
-          AND a.alert_type = 'expiry_warning'
-          AND b.expiry_date < CURRENT_DATE
-        RETURNING a.id
-    )
-    SELECT v_resolved_count + COUNT(*)::INT INTO v_resolved_count FROM resolved_graduated;
+    SELECT COUNT(*)::INT INTO v_resolved_count FROM resolved_alerts;
 
     -- 3. Create 'expired' alerts for batches where expiry_date < CURRENT_DATE, current_quantity > 0, is_active = TRUE
     -- Idempotent: Only insert if no unresolved 'expired' alert already exists for this batch

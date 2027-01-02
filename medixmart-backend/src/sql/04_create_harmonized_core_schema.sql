@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS customers (
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone);
+-- Note: UNIQUE constraint on customers(phone) already creates a B-tree index (customers_phone_key).
 CREATE INDEX IF NOT EXISTS idx_customers_dob ON customers(date_of_birth);
 CREATE INDEX IF NOT EXISTS idx_customers_current_balance ON customers(current_balance) WHERE current_balance > 0;
 
@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS sales (
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS idx_sales_invoice_number ON sales(invoice_number);
+-- Note: UNIQUE constraint on sales(invoice_number) already creates a B-tree index (sales_invoice_number_key).
 CREATE INDEX IF NOT EXISTS idx_sales_user_id ON sales(user_id);
 CREATE INDEX IF NOT EXISTS idx_sales_customer_id ON sales(customer_id);
 CREATE INDEX IF NOT EXISTS idx_sales_created_at ON sales(created_at);

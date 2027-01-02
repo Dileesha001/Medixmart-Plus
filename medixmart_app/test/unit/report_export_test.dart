@@ -52,4 +52,34 @@ void main() {
     expect(csv, contains('"Transactions",0'));
     expect(csv, contains('"Sales (LKR)",0'));
   });
+
+  test('XLSX strips disallowed XML control chars while preserving valid Unicode and entities', () {
+    const tricky = ReportData(rows: [
+      {
+        'name': 'Tab\tLF\nCR\rBad\x00\x08\x1F <A&B> "Q" කොළඹ 💊',
+        'category': 'Plain',
+        'reorder_level': 2,
+        'total_stock': 5,
+        'sellable_stock': 5,
+        'low_stock': false,
+      },
+    ], totals: {
+      'medicines': 1,
+      'total_stock': 5,
+      'sellable_stock': 5,
+      'low_stock': 0,
+    });
+    final bytes = ReportExport.fromReport(tricky, sales: false).xlsx();
+    final zip = ZipDecoder().decodeBytes(bytes);
+    final sheet = utf8.decode(
+      zip.files.firstWhere((f) => f.name == 'xl/worksheets/sheet1.xml').content,
+    );
+    expect(
+      sheet,
+      contains('Tab\tLF\nCR\rBad &lt;A&amp;B&gt; &quot;Q&quot; කොළඹ 💊'),
+    );
+    expect(sheet.contains('\x00'), isFalse);
+    expect(sheet.contains('\x08'), isFalse);
+    expect(sheet.contains('\x1F'), isFalse);
+  });
 }

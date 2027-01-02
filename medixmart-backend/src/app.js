@@ -40,34 +40,24 @@ app.use(helmet({
   crossOriginResourcePolicy: { policy: 'cross-origin' }
 }));
 
-// Cross-Device & Multi-Platform CORS Configuration
-const parseCorsOrigins = () => {
-  if (!config.cors.origin || config.cors.origin === '*') {
-    return '*';
-  }
-  return config.cors.origin.split(',').map((o) => o.trim());
-};
+// Cross-Device & Multi-Platform CORS Configuration (precomputed once at startup)
+const configuredCorsOrigins = (!config.cors.origin || config.cors.origin === '*')
+  ? '*'
+  : new Set(config.cors.origin.split(',').map((o) => o.trim()));
+const LOCAL_OR_LAN_ORIGIN_REGEX = /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/;
 
 const corsOptions = {
   origin: (origin, callback) => {
     // 1. Allow mobile apps, curl, desktop clients (requests with no origin header)
     if (!origin) return callback(null, true);
 
-    const configured = parseCorsOrigins();
-    if (configured === '*') {
-      return callback(null, true);
-    }
-
-    if (configured.includes(origin)) {
+    if (configuredCorsOrigins === '*' || configuredCorsOrigins.has(origin)) {
       return callback(null, true);
     }
 
     // 2. Automatically permit local loopback & LAN subnets in non-production
-    if (!config.isProduction) {
-      const isLocalOrLan = /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/.test(origin);
-      if (isLocalOrLan) {
-        return callback(null, true);
-      }
+    if (!config.isProduction && LOCAL_OR_LAN_ORIGIN_REGEX.test(origin)) {
+      return callback(null, true);
     }
 
     // Reject unrecognized origin

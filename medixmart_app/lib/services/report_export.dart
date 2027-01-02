@@ -62,27 +62,84 @@ class ReportExport {
     return number != null && number.isFinite ? number : null;
   }
 
+  static final RegExp _csvFormulaPrefix = RegExp(r'^\s*[=+\-@]|^[\t\r\n]');
+  static const List<String> _colLetters = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
+
   // Spreadsheet applications may execute formula-like CSV text even if quoted.
-  static String _csvCell(Object? value) {
-    if (value == null) return '';
-    if (value is num) return value.toString();
-    var text = value.toString();
-    if (RegExp(r'^\s*[=+\-@]|^[\t\r\n]').hasMatch(text)) {
-      text = "'$text";
+  static void _writeCsvCell(StringBuffer out, Object? value) {
+    if (value == null) return;
+    if (value is num) {
+      out.write(value);
+      return;
     }
-    return '"${text.replaceAll('"', '""')}"';
+    final text = value.toString();
+    out.write('"');
+    if (_csvFormulaPrefix.hasMatch(text)) {
+      out.write("'");
+    }
+    if (text.contains('"')) {
+      out.write(text.replaceAll('"', '""'));
+    } else {
+      out.write(text);
+    }
+    out.write('"');
   }
 
-  Uint8List csv() => Uint8List.fromList(utf8.encode(
-      '\uFEFF${rows.map((row) => row.map(_csvCell).join(',')).join('\r\n')}\r\n'));
+  Uint8List csv() {
+    final buffer = StringBuffer('\uFEFF');
+    for (final row in rows) {
+      for (var c = 0; c < row.length; c++) {
+        if (c > 0) buffer.write(',');
+        _writeCsvCell(buffer, row[c]);
+      }
+      buffer.write('\r\n');
+    }
+    return Uint8List.fromList(utf8.encode(buffer.toString()));
+  }
 
-  static String _xml(String input) => String.fromCharCodes(input.runes.where(
-      (c) => c == 9 || c == 10 || c == 13 ||
-          (c >= 32 && c <= 0xD7FF) ||
-          (c >= 0xE000 && c <= 0xFFFD) ||
-          (c >= 0x10000 && c <= 0x10FFFF)))
-      .replaceAll('&', '&amp;').replaceAll('<', '&lt;')
-      .replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+  static void _writeXmlEscaped(StringBuffer out, String input) {
+    final len = input.length;
+    var start = 0;
+    for (var i = 0; i < len; i++) {
+      final code = input.codeUnitAt(i);
+      if (code >= 32 && code <= 0xD7FF) {
+        if (code == 38 || code == 60 || code == 62 || code == 34) {
+          if (i > start) out.write(input.substring(start, i));
+          if (code == 38) {
+            out.write('&amp;');
+          } else if (code == 60) {
+            out.write('&lt;');
+          } else if (code == 62) {
+            out.write('&gt;');
+          } else {
+            out.write('&quot;');
+          }
+          start = i + 1;
+        }
+        continue;
+      }
+      if (code == 9 ||
+          code == 10 ||
+          code == 13 ||
+          (code >= 0xE000 && code <= 0xFFFD)) {
+        continue;
+      }
+      if (code >= 0xD800 && code <= 0xDBFF && i + 1 < len) {
+        final low = input.codeUnitAt(i + 1);
+        if (low >= 0xDC00 && low <= 0xDFFF) {
+          i++;
+          continue;
+        }
+      }
+      if (i > start) out.write(input.substring(start, i));
+      start = i + 1;
+    }
+    if (start == 0) {
+      out.write(input);
+    } else if (start < len) {
+      out.write(input.substring(start));
+    }
+  }
 
   /// Minimal standards-based XLSX: numeric cells and inline strings.
   /// Text is never emitted as an Excel formula.
@@ -91,17 +148,34 @@ class ReportExport {
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
         '<sheetData>');
     for (var r = 0; r < rows.length; r++) {
-      sheet.write('<row r="${r + 1}">');
-      for (var c = 0; c < rows[r].length; c++) {
-        final value = rows[r][c];
+      final rowNum = r + 1;
+      final row = rows[r];
+      sheet
+        ..write('<row r="')
+        ..write(rowNum)
+        ..write('">');
+      for (var c = 0; c < row.length; c++) {
+        final value = row[c];
         if (value == null) continue;
         // Current report schemas contain at most seven columns.
-        final ref = '${String.fromCharCode(65 + c)}${r + 1}';
+        final col =
+            c < _colLetters.length ? _colLetters[c] : String.fromCharCode(65 + c);
         if (value is num) {
-          sheet.write('<c r="$ref"><v>$value</v></c>');
+          sheet
+            ..write('<c r="')
+            ..write(col)
+            ..write(rowNum)
+            ..write('"><v>')
+            ..write(value)
+            ..write('</v></c>');
         } else {
-          sheet.write('<c r="$ref" t="inlineStr"><is><t xml:space="preserve">'
-              '${_xml(value.toString())}</t></is></c>');
+          sheet
+            ..write('<c r="')
+            ..write(col)
+            ..write(rowNum)
+            ..write('" t="inlineStr"><is><t xml:space="preserve">');
+          _writeXmlEscaped(sheet, value.toString());
+          sheet.write('</t></is></c>');
         }
       }
       sheet.write('</row>');

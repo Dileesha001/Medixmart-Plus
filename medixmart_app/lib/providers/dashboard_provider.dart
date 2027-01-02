@@ -24,6 +24,7 @@ class _PaginatedSalesResult {
 class _WatchlistCandidate {
   final MedicineModel medicine;
   final String displayName;
+  final String sortName;
   final String category;
   final String earliestBatchFefo;
   final String totalStock;
@@ -35,6 +36,7 @@ class _WatchlistCandidate {
   const _WatchlistCandidate({
     required this.medicine,
     required this.displayName,
+    required this.sortName,
     required this.category,
     required this.earliestBatchFefo,
     required this.totalStock,
@@ -43,6 +45,35 @@ class _WatchlistCandidate {
     required this.statusLabel,
     required this.priority,
   });
+}
+
+class _IndexedAlert {
+  final int order;
+  final AlertModel alert;
+
+  const _IndexedAlert(this.order, this.alert);
+}
+
+class _PreparedTextAlert {
+  final int order;
+  final AlertModel alert;
+  final AlertType type;
+  final String haystack;
+  Set<String>? _haystackStrengths;
+
+  _PreparedTextAlert({
+    required this.order,
+    required this.alert,
+    required this.type,
+    required this.haystack,
+  });
+
+  Set<String> strengths(RegExp strengthPattern, RegExp whitespacePattern) {
+    return _haystackStrengths ??= strengthPattern
+        .allMatches(haystack)
+        .map((m) => m.group(0)!.replaceAll(whitespacePattern, ''))
+        .toSet();
+  }
 }
 
 /// State provider for the Admin Dashboard (`46:355` / Live Dashboard `106:2`).
@@ -81,6 +112,10 @@ class DashboardProvider extends ChangeNotifier {
   static final RegExp _strengthTokenPattern = RegExp(
     r'\b\d+(?:\.\d+)?\s*(?:mg|mcg|ml|g|iu|%)\b',
     caseSensitive: false,
+  );
+  static final RegExp _whitespacePattern = RegExp(r'\s+');
+  static final RegExp _dosageFormWordPattern = RegExp(
+    r'\b(tab|tablet|cap|capsule|syrup|inj)\b',
   );
 
   final SaleService? _saleService;
@@ -807,9 +842,52 @@ class DashboardProvider extends ChangeNotifier {
   List<InventoryWatchlistItemData> buildLiveWatchlistItems({
     List<AlertModel>? activeAlerts,
   }) {
-    final effectiveAlerts = (activeAlerts ?? _activeAlertSnapshot)
-        .where((a) => !a.isResolved)
-        .toList(growable: false);
+    final sourceAlerts = activeAlerts ?? _activeAlertSnapshot;
+
+    // Pre-index unresolved inventory alerts once (O(A)) so medicine-referenced
+    // alerts resolve in O(1) and text-matched alerts normalize haystacks once
+    // instead of repeating O(M * A) string & regex allocations.
+    final expiredByMedId = <int, _IndexedAlert>{};
+    final lowStockByMedId = <int, _IndexedAlert>{};
+    final expiryWarningByMedId = <int, _IndexedAlert>{};
+    final textAlerts = <_PreparedTextAlert>[];
+
+    var alertOrder = 0;
+    for (final alert in sourceAlerts) {
+      if (alert.isResolved) continue;
+      final type = alert.alertType;
+      if (type == null ||
+          (type != AlertType.expired &&
+              type != AlertType.lowStock &&
+              type != AlertType.expiryWarning)) {
+        continue;
+      }
+
+      final order = alertOrder++;
+      final refTable = alert.referenceTable?.trim().toLowerCase();
+      if (refTable == 'medicines' && alert.referenceId != null) {
+        final refId = alert.referenceId!;
+        if (type == AlertType.expired) {
+          expiredByMedId.putIfAbsent(refId, () => _IndexedAlert(order, alert));
+        } else if (type == AlertType.lowStock) {
+          lowStockByMedId.putIfAbsent(refId, () => _IndexedAlert(order, alert));
+        } else {
+          expiryWarningByMedId.putIfAbsent(
+            refId,
+            () => _IndexedAlert(order, alert),
+          );
+        }
+      } else {
+        textAlerts.add(
+          _PreparedTextAlert(
+            order: order,
+            alert: alert,
+            type: type,
+            haystack: '${alert.title} ${alert.message}'.toLowerCase(),
+          ),
+        );
+      }
+    }
 
     final now = _clock().toLocal();
     final todayStart = DateTime(now.year, now.month, now.day);
@@ -821,28 +899,70 @@ class DashboardProvider extends ChangeNotifier {
     final candidates = <_WatchlistCandidate>[];
 
     for (final med in _watchlistMedicines) {
-      AlertModel? expiredAlert;
-      AlertModel? lowStockAlert;
-      AlertModel? expiryWarningAlert;
+      var expiredMatch = expiredByMedId[med.id];
+      var lowStockMatch = lowStockByMedId[med.id];
+      var expiryWarningMatch = expiryWarningByMedId[med.id];
 
-      for (final alert in effectiveAlerts) {
-        final type = alert.alertType;
-        if (type != AlertType.expired &&
-            type != AlertType.lowStock &&
-            type != AlertType.expiryWarning) {
-          continue;
+      if (textAlerts.isNotEmpty) {
+        final fullName = med.name.trim().toLowerCase();
+        final hasFullName = fullName.length >= 3;
+        final strength = med.strength?.trim().toLowerCase();
+        final normalizedStrength = (strength != null && strength.isNotEmpty)
+            ? strength.replaceAll(_whitespacePattern, '')
+            : null;
+        final rawGeneric = med.genericName?.trim().toLowerCase();
+        final generic =
+            (rawGeneric != null && rawGeneric.length >= 4) ? rawGeneric : null;
+
+        String? baseName;
+        if (strength != null && strength.isNotEmpty) {
+          final stripped = fullName
+              .replaceAll(strength, '')
+              .replaceAll(_dosageFormWordPattern, '')
+              .replaceAll(_whitespacePattern, ' ')
+              .trim();
+          if (stripped.length >= 4) {
+            baseName = stripped;
+          }
         }
-        if (!_alertMatchesMedicine(med, alert)) continue;
 
-        if (type == AlertType.expired && expiredAlert == null) {
-          expiredAlert = alert;
-        } else if (type == AlertType.lowStock && lowStockAlert == null) {
-          lowStockAlert = alert;
-        } else if (type == AlertType.expiryWarning &&
-            expiryWarningAlert == null) {
-          expiryWarningAlert = alert;
+        for (final prepared in textAlerts) {
+          final existing = switch (prepared.type) {
+            AlertType.expired => expiredMatch,
+            AlertType.lowStock => lowStockMatch,
+            AlertType.expiryWarning => expiryWarningMatch,
+            _ => null,
+          };
+          // Preserve exact first-match precedence with medicine-ID matches.
+          if (existing != null && existing.order < prepared.order) {
+            continue;
+          }
+
+          if (!_preparedTextAlertMatchesMedicine(
+            prepared,
+            fullName: fullName,
+            hasFullName: hasFullName,
+            generic: generic,
+            baseName: baseName,
+            normalizedStrength: normalizedStrength,
+          )) {
+            continue;
+          }
+
+          final match = _IndexedAlert(prepared.order, prepared.alert);
+          if (prepared.type == AlertType.expired) {
+            expiredMatch = match;
+          } else if (prepared.type == AlertType.lowStock) {
+            lowStockMatch = match;
+          } else if (prepared.type == AlertType.expiryWarning) {
+            expiryWarningMatch = match;
+          }
         }
       }
+
+      final expiredAlert = expiredMatch?.alert;
+      final lowStockAlert = lowStockMatch?.alert;
+      final expiryWarningAlert = expiryWarningMatch?.alert;
 
       final DateTime? medExpiryDay = med.earliestExpiryDate != null
           ? DateTime(
@@ -882,10 +1002,12 @@ class DashboardProvider extends ChangeNotifier {
         priority = 3;
       }
 
+      final displayName = _displayMedicineName(med);
       candidates.add(
         _WatchlistCandidate(
           medicine: med,
-          displayName: _displayMedicineName(med),
+          displayName: displayName,
+          sortName: displayName.toLowerCase(),
           category: _displayCategory(med),
           earliestBatchFefo: _formatWatchlistBatch(
             med,
@@ -903,8 +1025,7 @@ class DashboardProvider extends ChangeNotifier {
     candidates.sort((a, b) {
       final byPriority = a.priority.compareTo(b.priority);
       if (byPriority != 0) return byPriority;
-      final byName =
-          a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase());
+      final byName = a.sortName.compareTo(b.sortName);
       if (byName != 0) return byName;
       return a.medicine.id.compareTo(b.medicine.id);
     });
@@ -1119,54 +1240,34 @@ class DashboardProvider extends ChangeNotifier {
     return 'Reorder ≤ ${med.reorderLevel}';
   }
 
-  static bool _alertMatchesMedicine(MedicineModel med, AlertModel alert) {
-    final refTable = alert.referenceTable?.trim().toLowerCase();
-    if (refTable == 'medicines' && alert.referenceId != null) {
-      return alert.referenceId == med.id;
-    }
-
-    final haystack = '${alert.title} ${alert.message}'.toLowerCase();
-    final fullName = med.name.trim().toLowerCase();
-    if (fullName.length >= 3 && haystack.contains(fullName)) {
+  static bool _preparedTextAlertMatchesMedicine(
+    _PreparedTextAlert prepared, {
+    required String fullName,
+    required bool hasFullName,
+    required String? generic,
+    required String? baseName,
+    required String? normalizedStrength,
+  }) {
+    final haystack = prepared.haystack;
+    if (hasFullName && haystack.contains(fullName)) {
       return true;
     }
 
-    final strength = med.strength?.trim().toLowerCase();
-    final haystackStrengths = _strengthTokenPattern
-        .allMatches(haystack)
-        .map((m) => m.group(0)!.replaceAll(RegExp(r'\s+'), ''))
-        .toSet();
-    final normalizedStrength = strength?.replaceAll(RegExp(r'\s+'), '');
-
-    bool strengthCompatible() {
-      if (normalizedStrength == null || normalizedStrength.isEmpty) {
-        return true;
-      }
-      if (haystackStrengths.isEmpty) return true;
-      return haystackStrengths.contains(normalizedStrength);
+    final matchesGeneric = generic != null && haystack.contains(generic);
+    final matchesBaseName =
+        !matchesGeneric && baseName != null && haystack.contains(baseName);
+    if (!matchesGeneric && !matchesBaseName) {
+      return false;
     }
 
-    final generic = med.genericName?.trim().toLowerCase();
-    if (generic != null &&
-        generic.length >= 4 &&
-        haystack.contains(generic) &&
-        strengthCompatible()) {
+    if (normalizedStrength == null || normalizedStrength.isEmpty) {
       return true;
     }
-
-    if (strength != null && strength.isNotEmpty) {
-      final baseName = fullName
-          .replaceAll(strength, '')
-          .replaceAll(RegExp(r'\b(tab|tablet|cap|capsule|syrup|inj)\b'), '')
-          .replaceAll(RegExp(r'\s+'), ' ')
-          .trim();
-      if (baseName.length >= 4 &&
-          haystack.contains(baseName) &&
-          strengthCompatible()) {
-        return true;
-      }
-    }
-
-    return false;
+    final haystackStrengths = prepared.strengths(
+      _strengthTokenPattern,
+      _whitespacePattern,
+    );
+    return haystackStrengths.isEmpty ||
+        haystackStrengths.contains(normalizedStrength);
   }
 }

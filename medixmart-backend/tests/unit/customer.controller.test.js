@@ -60,6 +60,16 @@ test('lists customers with pagination metadata', async () => {
   assert.deepEqual(queries[1].values, ['%Test%', 20, 0]);
 });
 
+test('omits redundant ILIKE filter when customer search is empty', async () => {
+  replies.push({ rows: [{ total: '5' }] }, { rows: [{ id: 1 }] });
+  const res = response();
+  await customer.listCustomers({ query: { page: '1', limit: '20' } }, res);
+  assert.equal(res.body.meta.totalRecords, 5);
+  assert.doesNotMatch(queries[0].sql, /ILIKE/);
+  assert.deepEqual(queries[0].values, []);
+  assert.deepEqual(queries[1].values, [20, 0]);
+});
+
 test('returns not found for a missing customer', async () => {
   replies.push({ rows: [] });
   await assert.rejects(customer.getCustomer({ params: { id: '12' } }, response()), { code: 'RESOURCE_NOT_FOUND' });

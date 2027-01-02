@@ -62,12 +62,29 @@ router.get('/stock', asyncHandler(async (req, res) => {
     LIMIT 10001
   `, [config.business.timezone]);
   if (result.rows.length > 10000) throw new ValidationError('Stock report exceeds the supported row limit.');
-  const rows = result.rows.map(row => ({ ...row, total_stock: Number(row.total_stock),
-    sellable_stock: Number(row.sellable_stock), low_stock: Number(row.sellable_stock) <= row.reorder_level }));
-  return successResponse(res, { rows, totals: { medicines: rows.length,
-    total_stock: rows.reduce((sum, row) => sum + row.total_stock, 0),
-    sellable_stock: rows.reduce((sum, row) => sum + row.sellable_stock, 0),
-    low_stock: rows.filter(row => row.low_stock).length } });
+  let totalStockSum = 0;
+  let sellableStockSum = 0;
+  let lowStockCount = 0;
+  const rows = new Array(result.rows.length);
+  for (let i = 0; i < result.rows.length; i++) {
+    const row = result.rows[i];
+    const totalStock = Number(row.total_stock);
+    const sellableStock = Number(row.sellable_stock);
+    const lowStock = sellableStock <= row.reorder_level;
+    totalStockSum += totalStock;
+    sellableStockSum += sellableStock;
+    if (lowStock) lowStockCount++;
+    rows[i] = { ...row, total_stock: totalStock, sellable_stock: sellableStock, low_stock: lowStock };
+  }
+  return successResponse(res, {
+    rows,
+    totals: {
+      medicines: rows.length,
+      total_stock: totalStockSum,
+      sellable_stock: sellableStockSum,
+      low_stock: lowStockCount
+    }
+  });
 }));
 
 module.exports = router;

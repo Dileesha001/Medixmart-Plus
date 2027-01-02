@@ -23,9 +23,19 @@ CREATE INDEX IF NOT EXISTS idx_sales_created_payment_status
 CREATE INDEX IF NOT EXISTS idx_alerts_unresolved_severity_created
     ON alerts (is_resolved, severity, created_at DESC);
 
+-- 6. Drop strictly redundant single-column indexes already backed by UNIQUE constraints
+--    (eliminates duplicate index write amplification, WAL, and memory footprint)
+DROP INDEX IF EXISTS idx_users_username;
+DROP INDEX IF EXISTS idx_categories_name;
+DROP INDEX IF EXISTS idx_customers_phone;
+DROP INDEX IF EXISTS idx_sales_invoice_number;
+
 -- Refresh planner statistics
+ANALYZE users;
+ANALYZE categories;
 ANALYZE medicines;
 ANALYZE batches;
+ANALYZE customers;
 ANALYZE sales;
 ANALYZE alerts;
 

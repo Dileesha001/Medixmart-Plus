@@ -49,11 +49,21 @@ exports.listCustomers = async (req, res) => {
     throw new ValidationError('Invalid pagination.');
   }
   const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
-  const where = 'WHERE is_active = TRUE AND (name ILIKE $1 OR phone ILIKE $1)';
-  const values = ['%' + search + '%'];
-  const count = await db.query('SELECT COUNT(*) AS total FROM customers ' + where, values);
-  const result = await db.query('SELECT ' + fields + ' FROM customers ' + where +
-    ' ORDER BY name, id LIMIT $2 OFFSET $3', [...values, limit, (page - 1) * limit]);
+  const hasSearch = search.length > 0;
+  const where = hasSearch
+    ? 'WHERE is_active = TRUE AND (name ILIKE $1 OR phone ILIKE $1)'
+    : 'WHERE is_active = TRUE';
+  const values = hasSearch ? ['%' + search + '%'] : [];
+  const limitParam = hasSearch ? '$2' : '$1';
+  const offsetParam = hasSearch ? '$3' : '$2';
+  const [count, result] = await Promise.all([
+    db.query('SELECT COUNT(*) AS total FROM customers ' + where, values),
+    db.query(
+      'SELECT ' + fields + ' FROM customers ' + where +
+      ` ORDER BY name, id LIMIT ${limitParam} OFFSET ${offsetParam}`,
+      [...values, limit, (page - 1) * limit]
+    )
+  ]);
   return paginatedResponse(res, result.rows, { page, limit, total: Number(count.rows[0].total) });
 };
 
@@ -82,12 +92,15 @@ exports.updateCustomer = async (req, res) => {
 
 exports.outstandingCredit = async (req, res) => {
   const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+  const hasSearch = search.length > 0;
+  const searchFilter = hasSearch ? ' AND (c.name ILIKE $1 OR c.phone ILIKE $1)' : '';
   const result = await db.query(
     `SELECT c.id, c.name, c.phone, c.current_balance,
        (SELECT MAX(p.payment_date) FROM credit_payments p WHERE p.customer_id = c.id) AS last_payment_date
      FROM customers c
-     WHERE c.current_balance > 0 AND (c.name ILIKE $1 OR c.phone ILIKE $1)
-     ORDER BY c.current_balance DESC, c.name, c.id`, ['%' + search + '%']);
+     WHERE c.current_balance > 0${searchFilter}
+     ORDER BY c.current_balance DESC, c.name, c.id`,
+    hasSearch ? ['%' + search + '%'] : []);
   const total = result.rows.reduce((sum, row) => sum + Math.round(Number(row.current_balance) * 100), 0) / 100;
   return successResponse(res, result.rows, { total });
 };
