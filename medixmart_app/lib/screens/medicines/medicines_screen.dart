@@ -5,7 +5,6 @@ import 'package:provider/provider.dart';
 import '../../config/app_assets.dart';
 import '../../config/app_theme.dart';
 import '../../models/api_exception.dart';
-import '../../models/dashboard_models.dart';
 import '../../models/medicine_model.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/medicine_provider.dart';
@@ -16,13 +15,14 @@ import '../../widgets/mm_feedback_states.dart';
 import '../../widgets/pos_search_bar.dart';
 import '../../widgets/status_badge.dart';
 import 'category_modal.dart';
+import 'medicine_detail_dialog.dart';
 import 'medicine_form_dialog.dart';
 
 abstract final class _MedicinesBreakpoints {
   static const double headerSingleRow = 880.0;
   static const double compactPadding = 760.0;
   static const double desktopTable = 900.0;
-  static const double tableMinWidth = 960.0;
+  static const double tableMinWidth = 1040.0;
 }
 
 class _SortOption {
@@ -88,6 +88,9 @@ class MedicinesScreen extends StatefulWidget {
   final VoidCallback? onOpenDrawer;
   final bool openCreateOnMount;
   final VoidCallback? onCreateDialogHandled;
+  final MedicineModel? initialDetailMedicine;
+  final VoidCallback? onInitialDetailHandled;
+  final ValueChanged<MedicineModel>? onReceiveBatch;
 
   const MedicinesScreen({
     super.key,
@@ -95,6 +98,9 @@ class MedicinesScreen extends StatefulWidget {
     this.onOpenDrawer,
     this.openCreateOnMount = false,
     this.onCreateDialogHandled,
+    this.initialDetailMedicine,
+    this.onInitialDetailHandled,
+    this.onReceiveBatch,
   });
 
   @override
@@ -105,6 +111,7 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
   late final TextEditingController _searchController;
   final FocusNode _searchFocusNode = FocusNode();
   VoidCallback? _unregisterShortcuts;
+  MedicineModel? _handledInitialDetail;
 
   @override
   void initState() {
@@ -117,6 +124,8 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
       if (!mounted) return;
       if (widget.openCreateOnMount) {
         _openCreateIfAuthorized();
+      } else if (widget.initialDetailMedicine != null) {
+        _openInitialDetailIfPending();
       }
     });
   }
@@ -143,6 +152,20 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
         }
       });
     }
+    if (widget.initialDetailMedicine != null &&
+        !identical(
+          widget.initialDetailMedicine,
+          oldWidget.initialDetailMedicine,
+        )) {
+      _handledInitialDetail = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _openInitialDetailIfPending();
+        }
+      });
+    } else if (widget.initialDetailMedicine == null) {
+      _handledInitialDetail = null;
+    }
   }
 
   @override
@@ -161,6 +184,17 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
     }
   }
 
+  void _openInitialDetailIfPending() {
+    final target = widget.initialDetailMedicine;
+    if (target == null || identical(_handledInitialDetail, target)) return;
+    _handledInitialDetail = target;
+    widget.onInitialDetailHandled?.call();
+    final provider = context.read<MedicineProvider>();
+    final latest = provider.reconcileMedicine(target);
+    final isAdmin = context.read<AuthProvider?>()?.user?.isAdmin ?? false;
+    unawaited(_openMedicineDetail(latest, isAdmin: isAdmin));
+  }
+
   void _showSnackBar(String message, {bool isError = false}) {
     if (!mounted) return;
     showMmSnackBar(context, message, isError: isError);
@@ -168,6 +202,35 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
 
   Future<void> _openCategoriesModal({required bool isAdmin}) async {
     await showCategoryModal(context, canCreate: isAdmin);
+  }
+
+  Future<void> _openMedicineDetail(
+    MedicineModel medicine, {
+    required bool isAdmin,
+  }) async {
+    final action = await showMedicineDetailModal(
+      context,
+      medicine: medicine,
+      isAdmin: isAdmin,
+      canReceiveBatch: widget.onReceiveBatch != null,
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case MedicineDetailAction.edit:
+        if (isAdmin) {
+          await _openMedicineForm(medicine: medicine);
+        }
+      case MedicineDetailAction.deactivate:
+        if (isAdmin) {
+          await _handleDeactivate(medicine);
+        }
+      case MedicineDetailAction.reactivate:
+        if (isAdmin) {
+          await _handleReactivate(medicine);
+        }
+      case MedicineDetailAction.receiveBatch:
+        widget.onReceiveBatch?.call(medicine);
+    }
   }
 
   Future<void> _openMedicineForm({MedicineModel? medicine}) async {
@@ -774,6 +837,8 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
                   _MedicineTableRow(
                     medicine: medicine,
                     showActions: isAdmin,
+                    onInspect: () =>
+                        _openMedicineDetail(medicine, isAdmin: isAdmin),
                     onEdit: () => _openMedicineForm(medicine: medicine),
                     onDeactivate: () => _handleDeactivate(medicine),
                     onReactivate: () => _handleReactivate(medicine),
@@ -799,6 +864,8 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
             _MedicineMobileCard(
               medicine: medicines[i],
               showActions: isAdmin,
+              onInspect: () =>
+                  _openMedicineDetail(medicines[i], isAdmin: isAdmin),
               onEdit: () => _openMedicineForm(medicine: medicines[i]),
               onDeactivate: () => _handleDeactivate(medicines[i]),
               onReactivate: () => _handleReactivate(medicines[i]),
@@ -943,13 +1010,13 @@ class _StatusSegmentButton extends StatelessWidget {
 }
 
 abstract final class _CatalogColFlex {
-  static const int medicine = 250;
-  static const int category = 135;
-  static const int formStrength = 145;
-  static const int price = 140;
-  static const int reorder = 85;
-  static const int status = 110;
-  static const int actions = 95;
+  static const int medicine = 215;
+  static const int category = 105;
+  static const int formStrength = 122;
+  static const int price = 120;
+  static const int stock = 190;
+  static const int status = 114;
+  static const int actions = 165;
 }
 
 class _MedicineTableHeader extends StatelessWidget {
@@ -998,8 +1065,8 @@ class _MedicineTableHeader extends StatelessWidget {
           ),
           const SizedBox(width: MmSpacing.sm),
           Expanded(
-            flex: _CatalogColFlex.reorder,
-            child: Text('REORDER', style: headerStyle),
+            flex: _CatalogColFlex.stock,
+            child: Text('AVAILABLE STOCK', style: headerStyle),
           ),
           const SizedBox(width: MmSpacing.sm),
           Expanded(
@@ -1022,9 +1089,80 @@ class _MedicineTableHeader extends StatelessWidget {
   }
 }
 
+({String stockText, Color stockColor, String fefoText, Color fefoColor})
+    _formatMedicineStockDisplay(
+  MedicineModel medicine,
+  MedicineStockSummary summary, {
+  required bool compactMobile,
+}) {
+  final batch = medicine.earliestBatchNumber?.trim();
+  final exp = medicine.earliestExpiryDate;
+
+  if (!medicine.isActive) {
+    return (
+      stockText: compactMobile ? '— (Min ${medicine.reorderLevel})' : '—',
+      stockColor: MmColors.textMuted,
+      fefoText: 'Inactive · Hidden from POS',
+      fefoColor: MmColors.textMuted,
+    );
+  }
+
+  if (summary.state == MedicineStockState.expiredHold) {
+    final batchLabel =
+        batch != null && batch.isNotEmpty ? batch : 'Expired Batch';
+    final fefo = compactMobile
+        ? (exp != null
+            ? '$batchLabel · Exp ${MmFormatters.yearMonth(exp)}'
+            : '$batchLabel · Expired')
+        : 'Expired Hold · $batchLabel';
+    return (
+      stockText: compactMobile ? '00 Units · Expired Hold' : '00 Units',
+      stockColor: MmColors.textDanger,
+      fefoText: fefo,
+      fefoColor: MmColors.textDanger,
+    );
+  }
+
+  final qty = medicine.availableStock;
+  if (qty == null) {
+    final fefo = batch != null && batch.isNotEmpty
+        ? (exp != null
+            ? '$batch · Exp ${MmFormatters.yearMonth(exp)}'
+            : batch)
+        : 'Auto FEFO';
+    return (
+      stockText: compactMobile ? '— (Min ${medicine.reorderLevel})' : '—',
+      stockColor: MmColors.textMuted,
+      fefoText: fefo,
+      fefoColor: MmColors.textSecondary,
+    );
+  }
+
+  final qtyLabel =
+      '${MmFormatters.twoDigitCount(qty)} ${qty == 1 ? 'Unit' : 'Units'}';
+  final stockColor = (summary.state == MedicineStockState.lowStock ||
+          summary.state == MedicineStockState.outOfStock)
+      ? MmColors.textDanger
+      : MmColors.textPrimary;
+  final fefoText = batch != null && batch.isNotEmpty
+      ? (exp != null ? '$batch · Exp ${MmFormatters.yearMonth(exp)}' : batch)
+      : (exp != null ? 'Exp ${MmFormatters.yearMonth(exp)}' : 'Auto FEFO');
+  final fefoColor = summary.isExpiringWithinReturnWindow
+      ? MmColors.textWarning
+      : MmColors.textSecondary;
+
+  return (
+    stockText: compactMobile ? '$qtyLabel (Min ${medicine.reorderLevel})' : qtyLabel,
+    stockColor: stockColor,
+    fefoText: fefoText,
+    fefoColor: fefoColor,
+  );
+}
+
 class _MedicineTableRow extends StatelessWidget {
   final MedicineModel medicine;
   final bool showActions;
+  final VoidCallback onInspect;
   final VoidCallback onEdit;
   final VoidCallback onDeactivate;
   final VoidCallback onReactivate;
@@ -1032,6 +1170,7 @@ class _MedicineTableRow extends StatelessWidget {
   const _MedicineTableRow({
     required this.medicine,
     required this.showActions,
+    required this.onInspect,
     required this.onEdit,
     required this.onDeactivate,
     required this.onReactivate,
@@ -1039,194 +1178,237 @@ class _MedicineTableRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final rowBg =
-        medicine.isActive ? MmColors.bgSurface : MmColors.bgSubtle;
+    final summary = medicine.evaluateStock();
+    final stockDisplay = _formatMedicineStockDisplay(
+      medicine,
+      summary,
+      compactMobile: false,
+    );
+    final rowBg = !medicine.isActive
+        ? MmColors.bgSubtle
+        : summary.isUrgentRow
+            ? MmColors.bgDangerSubtle
+            : MmColors.bgSurface;
     final subtitle = medicine.subtitleSummary;
 
-    return Container(
-      constraints: const BoxConstraints(minHeight: 56),
-      padding: const EdgeInsets.symmetric(
-        horizontal: MmSpacing.lg,
-        vertical: MmSpacing.sm,
-      ),
-      decoration: BoxDecoration(
-        color: rowBg,
-        border: const Border(
-          bottom: BorderSide(
-            color: MmColors.borderDefault,
-            width: MmElevation.strokeThin,
+    return Material(
+      color: rowBg,
+      child: InkWell(
+        key: Key('medicine_row_${medicine.id}'),
+        onTap: onInspect,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 64),
+          padding: const EdgeInsets.symmetric(horizontal: MmSpacing.lg),
+          decoration: const BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: MmColors.borderDefault,
+                width: MmElevation.strokeThin,
+              ),
+            ),
+          ),
+          child: Row(
+            children: [
+              // Medicine name + generic/brand subtitle
+              Expanded(
+                flex: _CatalogColFlex.medicine,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: MmSpacing.sm + 2),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        medicine.name,
+                        style: MmTypography.labelLarge.copyWith(
+                          color: medicine.isActive
+                              ? MmColors.textPrimary
+                              : MmColors.textSecondary,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (subtitle.isNotEmpty)
+                        Text(
+                          subtitle,
+                          style: MmTypography.bodySmall,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: MmSpacing.sm),
+
+              // Category
+              Expanded(
+                flex: _CatalogColFlex.category,
+                child: Text(
+                  medicine.categoryName ?? '—',
+                  style: MmTypography.bodyMedium.copyWith(
+                    color: MmColors.textSecondary,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: MmSpacing.sm),
+
+              // Form & Strength
+              Expanded(
+                flex: _CatalogColFlex.formStrength,
+                child: Text(
+                  medicine.formAndStrength,
+                  style: MmTypography.bodyMedium.copyWith(
+                    color: MmColors.textSecondary,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: MmSpacing.sm),
+
+              // Price (Selling + muted cost)
+              Expanded(
+                flex: _CatalogColFlex.price,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      MmFormatters.currencyLkr(medicine.sellingPrice),
+                      style: MmTypography.codeMono.copyWith(
+                        color: MmColors.textPrimary,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Text(
+                      'Cost ${MmFormatters.currencyLkr(medicine.costPrice)}',
+                      style: MmTypography.bodySmall.copyWith(
+                        color: MmColors.textMuted,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: MmSpacing.sm),
+
+              // Available Stock + Reorder + Earliest FEFO Batch
+              Expanded(
+                flex: _CatalogColFlex.stock,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            stockDisplay.stockText,
+                            style: MmTypography.codeMono.copyWith(
+                              color: stockDisplay.stockColor,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: MmSpacing.xs),
+                        Flexible(
+                          child: Text(
+                            '· Reorder ${medicine.reorderLevel}',
+                            style: MmTypography.bodySmall.copyWith(
+                              color: MmColors.textMuted,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: MmSpacing.xxs),
+                    Text(
+                      stockDisplay.fefoText,
+                      style: MmTypography.bodySmall.copyWith(
+                        color: stockDisplay.fefoColor,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: MmSpacing.sm),
+
+              // Semantic stock/lifecycle Status badge
+              Expanded(
+                flex: _CatalogColFlex.status,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: StatusBadge(
+                    label: summary.badgeLabel,
+                    tone: summary.badgeTone,
+                  ),
+                ),
+              ),
+
+              // Admin Actions (matching SuppliersScreen & Figma 170:3)
+              if (showActions) ...[
+                const SizedBox(width: MmSpacing.sm),
+                Expanded(
+                  flex: _CatalogColFlex.actions,
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.basic,
+                    child: GestureDetector(
+                      key: Key('medicine_actions_cell_${medicine.id}'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {},
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 64),
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              vertical: MmSpacing.sm,
+                            ),
+                            child: Wrap(
+                              alignment: WrapAlignment.end,
+                              spacing: MmSpacing.xs + 2,
+                              runSpacing: MmSpacing.xs,
+                              children: [
+                                MmButton(
+                                  key: Key('medicine_edit_${medicine.id}'),
+                                  label: 'Edit',
+                                  variant: MmButtonVariant.secondary,
+                                  size: MmButtonSize.small,
+                                  onPressed: onEdit,
+                                ),
+                                if (medicine.isActive)
+                                  MmButton(
+                                    key: Key(
+                                      'medicine_deactivate_${medicine.id}',
+                                    ),
+                                    label: 'Deactivate',
+                                    variant: MmButtonVariant.secondary,
+                                    size: MmButtonSize.small,
+                                    onPressed: onDeactivate,
+                                  )
+                                else
+                                  MmButton(
+                                    key: Key(
+                                      'medicine_reactivate_${medicine.id}',
+                                    ),
+                                    label: 'Reactivate',
+                                    variant: MmButtonVariant.secondary,
+                                    size: MmButtonSize.small,
+                                    onPressed: onReactivate,
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
-      ),
-      child: Row(
-        children: [
-          // Medicine name + generic/brand subtitle
-          Expanded(
-            flex: _CatalogColFlex.medicine,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  medicine.name,
-                  style: MmTypography.labelLarge.copyWith(
-                    color: medicine.isActive
-                        ? MmColors.textPrimary
-                        : MmColors.textSecondary,
-                  ),
-                  overflow: TextOverflow.ellipsis,
-                ),
-                if (subtitle.isNotEmpty)
-                  Text(
-                    subtitle,
-                    style: MmTypography.bodySmall,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(width: MmSpacing.sm),
-
-          // Category
-          Expanded(
-            flex: _CatalogColFlex.category,
-            child: Text(
-              medicine.categoryName ?? '—',
-              style: MmTypography.bodyMedium.copyWith(
-                color: MmColors.textSecondary,
-              ),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          const SizedBox(width: MmSpacing.sm),
-
-          // Form & Strength
-          Expanded(
-            flex: _CatalogColFlex.formStrength,
-            child: Text(
-              medicine.formAndStrength,
-              style: MmTypography.bodyMedium.copyWith(
-                color: MmColors.textSecondary,
-              ),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          const SizedBox(width: MmSpacing.sm),
-
-          // Price (Selling + muted cost)
-          Expanded(
-            flex: _CatalogColFlex.price,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  MmFormatters.currencyLkr(medicine.sellingPrice),
-                  style: MmTypography.codeMono.copyWith(
-                    color: MmColors.textPrimary,
-                  ),
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(
-                  'Cost ${MmFormatters.currencyLkr(medicine.costPrice)}',
-                  style: MmTypography.bodySmall.copyWith(
-                    color: MmColors.textMuted,
-                  ),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: MmSpacing.sm),
-
-          // Reorder level
-          Expanded(
-            flex: _CatalogColFlex.reorder,
-            child: Text(
-              '${medicine.reorderLevel}',
-              style: MmTypography.codeMono.copyWith(
-                color: MmColors.textSecondary,
-              ),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          const SizedBox(width: MmSpacing.sm),
-
-          // Status badge
-          Expanded(
-            flex: _CatalogColFlex.status,
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: StatusBadge(
-                label: medicine.isActive ? 'Active' : 'Inactive',
-                tone: medicine.isActive
-                    ? StatusTone.inStock
-                    : StatusTone.expired,
-              ),
-            ),
-          ),
-
-          // Admin Actions
-          if (showActions) ...[
-            const SizedBox(width: MmSpacing.sm),
-            Expanded(
-              flex: _CatalogColFlex.actions,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  IconButton(
-                    key: Key('medicine_edit_${medicine.id}'),
-                    tooltip: 'Edit medicine',
-                    onPressed: onEdit,
-                    icon: const Icon(
-                      Icons.edit_outlined,
-                      size: 18,
-                      color: MmColors.iconPrimary,
-                    ),
-                    style: IconButton.styleFrom(
-                      minimumSize: const Size(32, 32),
-                      padding: EdgeInsets.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                  ),
-                  const SizedBox(width: MmSpacing.xs),
-                  if (medicine.isActive)
-                    IconButton(
-                      key: Key('medicine_deactivate_${medicine.id}'),
-                      tooltip: 'Deactivate medicine',
-                      onPressed: onDeactivate,
-                      icon: const Icon(
-                        Icons.block_rounded,
-                        size: 18,
-                        color: MmColors.textDanger,
-                      ),
-                      style: IconButton.styleFrom(
-                        minimumSize: const Size(32, 32),
-                        padding: EdgeInsets.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                    )
-                  else
-                    IconButton(
-                      key: Key('medicine_reactivate_${medicine.id}'),
-                      tooltip: 'Reactivate medicine',
-                      onPressed: onReactivate,
-                      icon: const Icon(
-                        Icons.restore_rounded,
-                        size: 18,
-                        color: MmColors.textBrand,
-                      ),
-                      style: IconButton.styleFrom(
-                        minimumSize: const Size(32, 32),
-                        padding: EdgeInsets.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ],
       ),
     );
   }
@@ -1235,6 +1417,7 @@ class _MedicineTableRow extends StatelessWidget {
 class _MedicineMobileCard extends StatelessWidget {
   final MedicineModel medicine;
   final bool showActions;
+  final VoidCallback onInspect;
   final VoidCallback onEdit;
   final VoidCallback onDeactivate;
   final VoidCallback onReactivate;
@@ -1242,6 +1425,7 @@ class _MedicineMobileCard extends StatelessWidget {
   const _MedicineMobileCard({
     required this.medicine,
     required this.showActions,
+    required this.onInspect,
     required this.onEdit,
     required this.onDeactivate,
     required this.onReactivate,
@@ -1249,113 +1433,197 @@ class _MedicineMobileCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final summary = medicine.evaluateStock();
+    final stockDisplay = _formatMedicineStockDisplay(
+      medicine,
+      summary,
+      compactMobile: true,
+    );
     final subtitle = medicine.subtitleSummary;
-    return Container(
-      padding: const EdgeInsets.all(MmSpacing.lg),
-      decoration: BoxDecoration(
-        color: medicine.isActive ? MmColors.bgSurface : MmColors.bgSubtle,
-        borderRadius: BorderRadius.circular(MmRadius.md),
-        border: Border.all(
-          color: MmColors.borderDefault,
-          width: MmElevation.strokeThin,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    final categoryLine = [
+      if (medicine.categoryName != null && medicine.categoryName!.isNotEmpty)
+        medicine.categoryName!,
+      medicine.dosageForm,
+    ].join(' · ');
+
+    final stripBg = summary.isUrgentRow
+        ? MmColors.bgDangerSubtle
+        : MmColors.bgCanvas;
+    final stripBorder = summary.isUrgentRow
+        ? MmColors.borderDanger
+        : MmColors.borderDefault;
+
+    return Material(
+      color: medicine.isActive ? MmColors.bgSurface : MmColors.bgSubtle,
+      borderRadius: BorderRadius.circular(MmRadius.lg),
+      child: InkWell(
+        key: Key('medicine_card_${medicine.id}'),
+        onTap: onInspect,
+        borderRadius: BorderRadius.circular(MmRadius.lg),
+        child: Container(
+          padding: const EdgeInsets.all(MmSpacing.lg),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(MmRadius.lg),
+            border: Border.all(
+              color: MmColors.borderDefault,
+              width: MmElevation.strokeThin,
+            ),
+            boxShadow: MmElevation.xs,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      medicine.name,
-                      style: MmTypography.headingH4,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          medicine.name,
+                          style: MmTypography.headingH4,
+                        ),
+                        if (subtitle.isNotEmpty) ...[
+                          const SizedBox(height: MmSpacing.xxs),
+                          Text(subtitle, style: MmTypography.bodySmall),
+                        ],
+                      ],
                     ),
-                    if (subtitle.isNotEmpty) ...[
-                      const SizedBox(height: MmSpacing.xxs),
-                      Text(subtitle, style: MmTypography.bodySmall),
-                    ],
+                  ),
+                  const SizedBox(width: MmSpacing.sm),
+                  StatusBadge(
+                    label: summary.badgeLabel,
+                    tone: summary.badgeTone,
+                  ),
+                ],
+              ),
+              const SizedBox(height: MmSpacing.md),
+
+              // 2-row Stock & FEFO highlight bar matching Figma 170:415
+              Container(
+                key: Key('medicine_card_stock_strip_${medicine.id}'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: MmSpacing.md,
+                  vertical: MmSpacing.sm + 2,
+                ),
+                decoration: BoxDecoration(
+                  color: stripBg,
+                  borderRadius: BorderRadius.circular(MmRadius.md),
+                  border: Border.all(
+                    color: stripBorder,
+                    width: MmElevation.strokeThin,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: MmSpacing.sm,
+                      runSpacing: MmSpacing.xxs,
+                      children: [
+                        Text(
+                          'AVAILABLE STOCK',
+                          style: MmTypography.labelSmall.copyWith(
+                            color: MmColors.textMuted,
+                          ),
+                        ),
+                        Text(
+                          stockDisplay.stockText,
+                          style: MmTypography.codeMono.copyWith(
+                            color: stockDisplay.stockColor,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: MmSpacing.xs + 2),
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: MmSpacing.sm,
+                      runSpacing: MmSpacing.xxs,
+                      children: [
+                        Text(
+                          'EARLIEST FEFO',
+                          style: MmTypography.labelSmall.copyWith(
+                            color: MmColors.textMuted,
+                          ),
+                        ),
+                        Text(
+                          stockDisplay.fefoText,
+                          style: MmTypography.bodySmall.copyWith(
+                            color: stockDisplay.fefoColor,
+                          ),
+                        ),
+                      ],
+                    ),
                   ],
                 ),
               ),
-              const SizedBox(width: MmSpacing.sm),
-              StatusBadge(
-                label: medicine.isActive ? 'Active' : 'Inactive',
-                tone: medicine.isActive
-                    ? StatusTone.inStock
-                    : StatusTone.expired,
-              ),
-            ],
-          ),
-          const SizedBox(height: MmSpacing.md),
-          Wrap(
-            spacing: MmSpacing.lg,
-            runSpacing: MmSpacing.sm,
-            children: [
-              _CardMetric(
-                label: 'Category',
-                value: medicine.categoryName ?? '—',
-              ),
-              _CardMetric(
-                label: 'Form & Strength',
-                value: medicine.formAndStrength,
-              ),
-              _CardMetric(
-                label: 'Selling Price',
-                value: MmFormatters.currencyLkr(medicine.sellingPrice),
-                isMono: true,
-              ),
-              _CardMetric(
-                label: 'Cost Price',
-                value: MmFormatters.currencyLkr(medicine.costPrice),
-                isMono: true,
-              ),
-              _CardMetric(
-                label: 'Reorder Level',
-                value: '${medicine.reorderLevel}',
-                isMono: true,
-              ),
-            ],
-          ),
-          if (showActions) ...[
-            const SizedBox(height: MmSpacing.md),
-            const Divider(height: 1, color: MmColors.borderDefault),
-            const SizedBox(height: MmSpacing.sm),
-            Wrap(
-              alignment: WrapAlignment.end,
-              spacing: MmSpacing.sm,
-              runSpacing: MmSpacing.sm,
-              children: [
-                MmButton(
-                  key: Key('medicine_edit_${medicine.id}'),
-                  label: 'Edit',
-                  variant: MmButtonVariant.secondary,
-                  size: MmButtonSize.small,
-                  onPressed: onEdit,
-                ),
-                if (medicine.isActive)
-                  MmButton(
-                    key: Key('medicine_deactivate_${medicine.id}'),
-                    label: 'Deactivate',
-                    variant: MmButtonVariant.danger,
-                    size: MmButtonSize.small,
-                    onPressed: onDeactivate,
-                  )
-                else
-                  MmButton(
-                    key: Key('medicine_reactivate_${medicine.id}'),
-                    label: 'Reactivate',
-                    variant: MmButtonVariant.primary,
-                    size: MmButtonSize.small,
-                    onPressed: onReactivate,
+              const SizedBox(height: MmSpacing.md),
+
+              Wrap(
+                spacing: MmSpacing.lg,
+                runSpacing: MmSpacing.sm,
+                children: [
+                  _CardMetric(
+                    label: 'CATEGORY',
+                    value: categoryLine.isEmpty ? '—' : categoryLine,
                   ),
-              ],
-            ),
-          ],
-        ],
+                  _CardMetric(
+                    label: 'SELLING PRICE',
+                    value: MmFormatters.currencyLkr(medicine.sellingPrice),
+                    isMono: true,
+                  ),
+                ],
+              ),
+              const SizedBox(height: MmSpacing.md),
+              const Divider(height: 1, color: MmColors.borderDefault),
+              const SizedBox(height: MmSpacing.sm),
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: MmSpacing.sm,
+                runSpacing: MmSpacing.sm,
+                children: [
+                  MmButton(
+                    key: Key('medicine_details_${medicine.id}'),
+                    label: 'Details',
+                    variant: MmButtonVariant.secondary,
+                    size: MmButtonSize.small,
+                    onPressed: onInspect,
+                  ),
+                  if (showActions) ...[
+                    MmButton(
+                      key: Key('medicine_edit_${medicine.id}'),
+                      label: 'Edit',
+                      variant: MmButtonVariant.secondary,
+                      size: MmButtonSize.small,
+                      onPressed: onEdit,
+                    ),
+                    if (medicine.isActive)
+                      MmButton(
+                        key: Key('medicine_deactivate_${medicine.id}'),
+                        label: 'Deactivate',
+                        variant: MmButtonVariant.secondary,
+                        size: MmButtonSize.small,
+                        onPressed: onDeactivate,
+                      )
+                    else
+                      MmButton(
+                        key: Key('medicine_reactivate_${medicine.id}'),
+                        label: 'Reactivate',
+                        variant: MmButtonVariant.secondary,
+                        size: MmButtonSize.small,
+                        onPressed: onReactivate,
+                      ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

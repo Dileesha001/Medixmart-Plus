@@ -1,3 +1,45 @@
+import 'dashboard_models.dart';
+
+/// Visual stock and lifecycle states for a medicine catalog record.
+enum MedicineStockState {
+  inactive,
+  expiredHold,
+  stockUnknown,
+  outOfStock,
+  lowStock,
+  expiringSoon,
+  inStock,
+}
+
+/// Evaluated stock and FEFO status snapshot derived from [MedicineModel].
+class MedicineStockSummary {
+  final MedicineStockState state;
+  final String badgeLabel;
+  final String detailBadgeLabel;
+  final StatusTone badgeTone;
+  final int? daysUntilExpiry;
+  final bool isUrgentRow;
+  final bool isExpired;
+  final bool isExpiringWithinReturnWindow;
+
+  const MedicineStockSummary({
+    required this.state,
+    required this.badgeLabel,
+    required this.detailBadgeLabel,
+    required this.badgeTone,
+    this.daysUntilExpiry,
+    this.isUrgentRow = false,
+    this.isExpired = false,
+    this.isExpiringWithinReturnWindow = false,
+  });
+
+  bool get hasOperationalAlert =>
+      state == MedicineStockState.expiredHold ||
+      state == MedicineStockState.outOfStock ||
+      state == MedicineStockState.lowStock ||
+      state == MedicineStockState.expiringSoon;
+}
+
 /// Domain model for a medicine catalog item (`GET /api/medicines`).
 class MedicineModel {
   final int id;
@@ -73,6 +115,136 @@ class MedicineModel {
       if (genericName != null && genericName!.isNotEmpty) genericName!,
     ];
     return parts.join(' · ');
+  }
+
+  /// Per-unit gross margin (`sellingPrice - costPrice`).
+  double get unitMargin => sellingPrice - costPrice;
+
+  /// Gross margin percentage relative to selling price, or `null` when
+  /// [sellingPrice] is zero or negative.
+  double? get marginPercent =>
+      sellingPrice > 0 ? ((sellingPrice - costPrice) / sellingPrice) * 100 : null;
+
+  /// Adds [months] calendar months to [date], clamping the day of month to the
+  /// last valid day of the destination month to match PostgreSQL
+  /// `CURRENT_DATE + INTERVAL '<N> months'` semantics (for example,
+  /// `2026-07-31 + 7 months` -> `2027-02-28`, and `2027-07-31 + 7 months` ->
+  /// `2028-02-29`).
+  static DateTime addCalendarMonthsClamped(DateTime date, int months) {
+    final totalMonths = (date.year * 12) + (date.month - 1) + months;
+    final targetYear = totalMonths >= 0
+        ? totalMonths ~/ 12
+        : -((-totalMonths + 11) ~/ 12);
+    final targetMonth = (totalMonths - (targetYear * 12)) + 1;
+    final lastDayOfTargetMonth = DateTime(targetYear, targetMonth + 1, 0).day;
+    final clampedDay =
+        date.day > lastDayOfTargetMonth ? lastDayOfTargetMonth : date.day;
+    return DateTime(targetYear, targetMonth, clampedDay);
+  }
+
+  /// Evaluates the operational stock and FEFO status for catalog rows,
+  /// mobile cards, and the Medicine Detail modal.
+  MedicineStockSummary evaluateStock({
+    DateTime? now,
+    int expiryWindowMonths = 7,
+  }) {
+    final current = (now ?? DateTime.now()).toLocal();
+    final today = DateTime(current.year, current.month, current.day);
+    final returnWindowEnd = addCalendarMonthsClamped(
+      today,
+      expiryWindowMonths,
+    );
+
+    final DateTime? expiryDay = earliestExpiryDate != null
+        ? DateTime(
+            earliestExpiryDate!.toLocal().year,
+            earliestExpiryDate!.toLocal().month,
+            earliestExpiryDate!.toLocal().day,
+          )
+        : null;
+    final int? daysLeft = expiryDay?.difference(today).inDays;
+    final bool dateExpired = expiryDay != null && expiryDay.isBefore(today);
+    final bool inReturnWindow =
+        expiryDay != null && !dateExpired && !expiryDay.isAfter(returnWindowEnd);
+
+    if (!isActive) {
+      return MedicineStockSummary(
+        state: MedicineStockState.inactive,
+        badgeLabel: 'Inactive',
+        detailBadgeLabel: 'Inactive',
+        badgeTone: StatusTone.expired,
+        daysUntilExpiry: daysLeft,
+        isExpired: dateExpired || isExpiredHold,
+        isExpiringWithinReturnWindow: inReturnWindow,
+      );
+    }
+
+    if (isExpiredHold || dateExpired) {
+      return MedicineStockSummary(
+        state: MedicineStockState.expiredHold,
+        badgeLabel: 'Expired',
+        detailBadgeLabel: 'Expired Hold',
+        badgeTone: StatusTone.expired,
+        daysUntilExpiry: daysLeft,
+        isUrgentRow: true,
+        isExpired: true,
+      );
+    }
+
+    final stock = availableStock;
+    if (stock == null) {
+      return MedicineStockSummary(
+        state: MedicineStockState.stockUnknown,
+        badgeLabel: 'Active',
+        detailBadgeLabel: 'Active',
+        badgeTone: StatusTone.inStock,
+        daysUntilExpiry: daysLeft,
+        isExpiringWithinReturnWindow: inReturnWindow,
+      );
+    }
+
+    if (stock <= 0) {
+      return MedicineStockSummary(
+        state: MedicineStockState.outOfStock,
+        badgeLabel: 'Out of Stock',
+        detailBadgeLabel: 'Out of Stock',
+        badgeTone: StatusTone.expired,
+        daysUntilExpiry: daysLeft,
+        isUrgentRow: true,
+        isExpiringWithinReturnWindow: inReturnWindow,
+      );
+    }
+
+    if (stock <= reorderLevel) {
+      return MedicineStockSummary(
+        state: MedicineStockState.lowStock,
+        badgeLabel: 'Low Stock',
+        detailBadgeLabel: 'Low Stock',
+        badgeTone: StatusTone.lowStock,
+        daysUntilExpiry: daysLeft,
+        isUrgentRow: true,
+        isExpiringWithinReturnWindow: inReturnWindow,
+      );
+    }
+
+    if (inReturnWindow) {
+      return MedicineStockSummary(
+        state: MedicineStockState.expiringSoon,
+        badgeLabel: 'Expiring 7M',
+        detailBadgeLabel: 'Expiring 7M',
+        badgeTone: StatusTone.expiring7M,
+        daysUntilExpiry: daysLeft,
+        isExpiringWithinReturnWindow: true,
+      );
+    }
+
+    return MedicineStockSummary(
+      state: MedicineStockState.inStock,
+      badgeLabel: 'In Stock',
+      detailBadgeLabel: 'In Stock',
+      badgeTone: StatusTone.inStock,
+      daysUntilExpiry: daysLeft,
+    );
   }
 
   factory MedicineModel.fromJson(Map<String, dynamic> json) {
