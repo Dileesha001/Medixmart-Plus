@@ -7,25 +7,18 @@ Complete this sheet during the supervised session. Use fictional customer inform
 | Date | |
 | Trainer | |
 | Staff participant | |
+| Supervisor | |
 | App version | |
 | Device / platform (Windows / Android) | |
-
-| Practice task | Completed / needs help | Notes |
-| --- | --- | --- |
-| Sign in | | |
-| Add and edit a customer | | |
-| Complete a cash sale | | |
-| Complete a credit sale and check receipt | | |
-| Record a partial payment and check balance | | |
-| Find today's birthdays | | |
+| Quick reference shared with participant | |
 
 ## Session results
 
-Record actual results during the supervised session. Use fictional records and avoid recording customer phone numbers or payment details here.
+Record what the participant did and where they needed help. Use fictional records and avoid recording customer phone numbers or payment details here.
 
 | ID | Task | Expected result | Actual result | Pass / needs follow-up |
 | --- | --- | --- | --- | --- |
-| C01 | Add and find a customer | Customer appears in the directory with the agreed limit | | |
+| C01 | Sign in, then add, edit and find a customer | Staff can find the updated customer in the directory and confirm the agreed credit limit in **Edit customer** | | |
 | C02 | Complete a cash sale | Receipt shows Paid | | |
 | C03 | Complete a credit sale | Receipt shows the credit amount and the customer's balance increases | | |
 | C04 | Record a partial payment | Outstanding balance decreases by the payment amount | | |

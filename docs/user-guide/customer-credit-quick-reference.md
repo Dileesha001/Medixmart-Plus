@@ -20,7 +20,9 @@
 - Open **Customers** → **Outstanding credit**.
 - Search for the customer, pressing **Enter** or selecting the search icon. Select **Record payment**.
 - Enter the amount received, choose the payment method and select **Save** once.
-- Check the updated balance. Ask the supervisor if the result is unclear.
+- After a partial payment, check the remaining balance and the last payment date in **Outstanding credit**.
+- After the final payment, check that the customer has dropped off **Outstanding credit**. You can still find the customer in **Customers**.
+- If the result is unclear, check the balance and last payment date before trying again. Ask the supervisor to confirm the payment if you still cannot tell whether it was saved.
 
 ## Birthdays
 

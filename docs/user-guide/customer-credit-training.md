@@ -39,7 +39,11 @@ The amount must be greater than zero and no more than the outstanding balance. A
 
 ## 5. Birthday reminders
 
-Open **Customers** and select **Today’s birthdays** to see customers with a birthday today. A customer needs a recorded date of birth to appear. Staff reminders also appear in **Alerts** under **Birthday**, with a preview on the **Dashboard**. Sending a message to a customer requires an agreed delivery service and the pharmacy's approval.
+Open **Customers** and select **Today’s birthdays** to see customers with a birthday today. A customer needs a saved date of birth to appear. For the staff exercise, set a fictional customer's birth month and day to today, save the record and open **Today’s birthdays** to check that the customer appears.
+
+The server creates reminders under **Alerts** → **Birthday** when it starts and at 8:00 a.m. each day in the configured business timezone. The **Dashboard** preview may show a birthday reminder after the job runs, depending on which active alerts are shown.
+
+The pharmacy owner needs to approve how customers receive birthday wishes. Firebase push delivery requires a customer app that registers the phone for notifications. SMS delivery uses the customer's phone number and requires an SMS service. Follow the pharmacy's approved delivery process before contacting customers.
 
 ## 6. Hands-on session
 
