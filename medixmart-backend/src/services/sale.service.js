@@ -5,6 +5,7 @@
  * Architectural Lead: Member 1
  */
 const db = require('../config/db');
+const getBusinessDate = require('../utils/businessDate');
 const { ValidationError, NotFoundError } = require('../utils/errors');
 
 /**
@@ -41,6 +42,7 @@ const createSale = async (saleData, userId) => {
 
   try {
     await client.query('BEGIN');
+    const businessDate = getBusinessDate();
 
     // 2. Lock customer row if credit is involved
     let customer = null;
@@ -94,15 +96,33 @@ const createSale = async (saleData, userId) => {
         ]);
       }
 
+      // Lock the medicine while checking its status so it cannot be
+      // deactivated between validation and batch allocation.
+      const medicineRes = await client.query(
+        'SELECT id, name, is_active FROM medicines WHERE id = $1 FOR UPDATE',
+        [medicine_id]
+      );
+      if (medicineRes.rows.length === 0) {
+        throw new NotFoundError(`Medicine with ID ${medicine_id} was not found.`);
+      }
+      if (!medicineRes.rows[0].is_active) {
+        throw new ValidationError(`Medicine '${medicineRes.rows[0].name}' is inactive and cannot be sold.`, [
+          { field: 'medicine_id', message: 'Cannot sell an inactive medicine.' }
+        ]);
+      }
+
       // Case A: Specific batch ID specified
       if (batch_id) {
         const batchRes = await client.query(
-          `SELECT b.id, b.batch_number, b.current_quantity, b.selling_price, b.expiry_date, b.is_active, m.name AS medicine_name
+          `SELECT b.id, b.batch_number, b.current_quantity, b.selling_price,
+                  TO_CHAR(b.expiry_date, 'YYYY-MM-DD') AS expiry_date,
+                  b.expiry_date < $3::date AS is_expired,
+                  b.is_active, m.name AS medicine_name
            FROM batches b
            JOIN medicines m ON b.medicine_id = m.id
-           WHERE b.id = $1 AND b.medicine_id = $2
-           FOR UPDATE`,
-          [batch_id, medicine_id]
+           WHERE b.id = $1 AND b.medicine_id = $2 AND m.is_active = TRUE
+           FOR UPDATE OF b, m`,
+          [batch_id, medicine_id, businessDate]
         );
 
         if (batchRes.rows.length === 0) {
@@ -118,9 +138,8 @@ const createSale = async (saleData, userId) => {
         }
 
         // Expiry check: Never allocate expired batches
-        const today = new Date().toISOString().split('T')[0];
-        const batchExpiry = new Date(batch.expiry_date).toISOString().split('T')[0];
-        if (batchExpiry < today) {
+        const batchExpiry = batch.expiry_date;
+        if (batch.is_expired) {
           throw new ValidationError(`Batch ${batch.batch_number} expired on ${batchExpiry} and cannot be dispensed.`, [
             { field: 'batch_id', message: 'Cannot allocate an expired batch.' }
           ]);
@@ -159,10 +178,11 @@ const createSale = async (saleData, userId) => {
            WHERE b.medicine_id = $1 
              AND b.current_quantity > 0 
              AND b.is_active = TRUE 
-             AND b.expiry_date >= CURRENT_DATE
+             AND m.is_active = TRUE
+             AND b.expiry_date >= $2::date
            ORDER BY b.expiry_date ASC, b.id ASC
-           FOR UPDATE`,
-          [medicine_id]
+           FOR UPDATE OF b, m`,
+          [medicine_id, businessDate]
         );
 
         const availableBatches = batchesRes.rows;

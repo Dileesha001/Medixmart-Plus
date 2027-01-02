@@ -5,17 +5,86 @@
  */
 const db = require('../config/db');
 const config = require('../config/environment');
-const { NotFoundError } = require('../utils/errors');
+const { NotFoundError, ValidationError } = require('../utils/errors');
+
+const MAX_INT = 2147483647;
+const ALERT_TYPES = new Set(['expiry_warning', 'expired', 'low_stock', 'credit_overdue', 'birthday']);
+const ALERT_SEVERITIES = new Set(['info', 'warning', 'danger']);
+
+const parsePositiveInteger = (value, field) => {
+  if (typeof value !== 'number' && typeof value !== 'string') {
+    throw new ValidationError(`${field} must be a positive integer.`);
+  }
+  const text = String(value === undefined || value === null ? '' : value).trim();
+  if (!/^\d+$/.test(text)) throw new ValidationError(`${field} must be a positive integer.`);
+  const parsed = Number(text);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > MAX_INT) {
+    throw new ValidationError(`${field} must be a positive integer.`);
+  }
+  return parsed;
+};
+
+const parseNonNegativeInteger = (value, field) => {
+  if (typeof value !== 'number' && typeof value !== 'string') {
+    throw new ValidationError(`${field} must be a non-negative integer.`);
+  }
+  const text = String(value === undefined || value === null ? '' : value).trim();
+  if (!/^\d+$/.test(text)) throw new ValidationError(`${field} must be a non-negative integer.`);
+  const parsed = Number(text);
+  if (!Number.isSafeInteger(parsed) || parsed > MAX_INT) {
+    throw new ValidationError(`${field} must be a non-negative integer.`);
+  }
+  return parsed;
+};
+
+const validateEnum = (value, allowedValues, field, label) => {
+  if (value !== undefined && !allowedValues.has(value)) {
+    throw new ValidationError(`Invalid ${field} filter.`, [
+      { field, message: `Unsupported ${label}.` }
+    ]);
+  }
+};
 
 /**
  * Execute the stored procedure to generate expiry and return-window alerts.
  * @param {number} [monthsAhead] - Expiry window in months (defaults to config.business.expiryWindowMonths or 7)
  * @returns {Promise<{ expired_alerts_created: number, warning_alerts_created: number, alerts_auto_resolved: number }>}
  */
-const generateExpiryAlerts = async (monthsAhead) => {
+const validateExpiryWindow = (monthsAhead) => {
   const windowMonths = monthsAhead !== undefined ? monthsAhead : (config.business.expiryWindowMonths || 7);
+  if (!Number.isInteger(windowMonths) || windowMonths < 1 || windowMonths > 36) {
+    throw new ValidationError('months_ahead must be between 1 and 36.', [
+      { field: 'months_ahead', message: 'Must be between 1 and 36.' }
+    ]);
+  }
+  return windowMonths;
+};
+
+const generateExpiryAlerts = async (monthsAhead) => {
+  const windowMonths = validateExpiryWindow(monthsAhead);
   const query = 'SELECT * FROM generate_expiry_alerts($1)';
   const result = await db.query(query, [windowMonths]);
+  return result.rows[0];
+};
+
+// Reconcile only the selected batches. Empty lists are a no-op.
+const generateExpiryAlertsForBatches = async (monthsAhead, batchIds, client = db) => {
+  const windowMonths = validateExpiryWindow(monthsAhead);
+  if (!Array.isArray(batchIds)) {
+    throw new ValidationError('batch_ids must be an array of positive integer IDs.', [
+      { field: 'batch_ids', message: 'Must be an array of positive integer IDs.' }
+    ]);
+  }
+
+  const parsedBatchIds = [...new Set(batchIds.map((id, index) => parsePositiveInteger(id, `batch_ids[${index}]`)))];
+  if (parsedBatchIds.length === 0) {
+    return { expired_alerts_created: 0, warning_alerts_created: 0, alerts_auto_resolved: 0 };
+  }
+
+  const result = await client.query(
+    'SELECT * FROM generate_expiry_alerts_for_batches($1, $2::int[])',
+    [windowMonths, parsedBatchIds]
+  );
   return result.rows[0];
 };
 
@@ -59,23 +128,34 @@ const getAlerts = async (filters = {}) => {
     offset = 0
   } = filters;
 
+  if (typeof is_resolved !== 'boolean') {
+    throw new ValidationError('is_resolved must be a boolean value.', [
+      { field: 'is_resolved', message: 'Must be true or false.' }
+    ]);
+  }
+
+  validateEnum(alert_type, ALERT_TYPES, 'alert_type', 'alert type');
+  validateEnum(severity, ALERT_SEVERITIES, 'severity', 'alert severity');
+  const parsedLimit = Math.min(100, parsePositiveInteger(limit, 'limit'));
+  const parsedOffset = parseNonNegativeInteger(offset, 'offset');
+
   const conditions = [];
   const params = [];
   let paramIdx = 1;
 
-  if (is_resolved !== undefined && is_resolved !== null) {
+  if (is_resolved !== undefined) {
     conditions.push(`a.is_resolved = $${paramIdx}`);
-    params.push(Boolean(is_resolved));
+    params.push(is_resolved);
     paramIdx++;
   }
 
-  if (alert_type) {
+  if (alert_type !== undefined) {
     conditions.push(`a.alert_type = $${paramIdx}`);
     params.push(alert_type);
     paramIdx++;
   }
 
-  if (severity) {
+  if (severity !== undefined) {
     conditions.push(`a.severity = $${paramIdx}`);
     params.push(severity);
     paramIdx++;
@@ -108,7 +188,7 @@ const getAlerts = async (filters = {}) => {
     LIMIT $${paramIdx} OFFSET $${paramIdx + 1}
   `;
 
-  params.push(limit, offset);
+  params.push(parsedLimit, parsedOffset);
 
   const countQuery = `
     SELECT COUNT(*)::int AS total
@@ -170,10 +250,14 @@ const getAlertSummary = async () => {
 
 module.exports = {
   generateExpiryAlerts,
+  generateExpiryAlertsForBatches,
   checkLowStockForMedicine,
   generateLowStockAlerts,
   getAlerts,
   resolveAlert,
-  getAlertSummary
+  getAlertSummary,
+  ALERT_TYPES,
+  ALERT_SEVERITIES,
+  parsePositiveInteger,
+  MAX_INT
 };
-

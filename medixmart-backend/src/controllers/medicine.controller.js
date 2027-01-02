@@ -3,8 +3,142 @@
  * Manages medicine catalogue search, retrieval, creation, updates, and soft-deactivation.
  */
 const db = require('../config/db');
+const listPagination = require('../utils/inventoryPagination');
+const getBusinessDate = require('../utils/businessDate');
 const { successResponse, paginatedResponse } = require('../utils/response');
 const { ValidationError, NotFoundError } = require('../utils/errors');
+
+const MAX_INT = 2147483647;
+const MAX_PRICE = 99999999.99;
+const MEDICINE_TEXT_LIMITS = {
+  name: 150,
+  generic_name: 150,
+  brand: 100,
+  dosage_form: 50,
+  strength: 50
+};
+
+const parsePositiveId = (value, field) => {
+  if (typeof value !== 'number' && typeof value !== 'string') {
+    throw new ValidationError(`${field} must be a valid positive integer.`, [
+      { field, message: 'Invalid positive integer.' }
+    ]);
+  }
+  const text = String(value === undefined || value === null ? '' : value).trim();
+  if (!/^\d+$/.test(text)) {
+    throw new ValidationError(`${field} must be a valid positive integer.`, [
+      { field, message: 'Invalid positive integer.' }
+    ]);
+  }
+  const parsed = Number(text);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > MAX_INT) {
+    throw new ValidationError(`${field} must be a valid positive integer.`, [
+      { field, message: `Must be between 1 and ${MAX_INT}.` }
+    ]);
+  }
+  return parsed;
+};
+
+const parseNonNegativeNumber = (value, field) => {
+  if (typeof value !== 'number' && typeof value !== 'string') {
+    throw new ValidationError(`${field} must be a non-negative number.`, [
+      { field, message: 'Enter a valid non-negative number.' }
+    ]);
+  }
+  const text = typeof value === 'string' ? value.trim() : String(value);
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) {
+    throw new ValidationError(`${field} must be a non-negative number.`, [
+      { field, message: 'Enter a valid non-negative number.' }
+    ]);
+  }
+  const parsed = Number(text);
+  if (!Number.isFinite(parsed) || parsed > MAX_PRICE) {
+    throw new ValidationError(`${field} must be a non-negative number within the supported range.`, [
+      { field, message: `Must be between 0 and ${MAX_PRICE}.` }
+    ]);
+  }
+  return parsed;
+};
+
+const parseNonNegativeInteger = (value, field) => {
+  if (typeof value !== 'number' && typeof value !== 'string') {
+    throw new ValidationError(`${field} must be a non-negative integer.`, [
+      { field, message: 'Enter a valid non-negative integer.' }
+    ]);
+  }
+  const text = String(value === undefined || value === null ? '' : value).trim();
+  if (!/^\d+$/.test(text)) {
+    throw new ValidationError(`${field} must be a non-negative integer.`, [
+      { field, message: 'Enter a valid non-negative integer.' }
+    ]);
+  }
+  const parsed = Number(text);
+  if (!Number.isSafeInteger(parsed) || parsed > MAX_INT) {
+    throw new ValidationError(`${field} must be a non-negative integer within the supported range.`, [
+      { field, message: `Must be between 0 and ${MAX_INT}.` }
+    ]);
+  }
+  return parsed;
+};
+
+const validateMedicineText = (value, field, { required = false, nullable = true } = {}) => {
+  if (value === undefined) {
+    if (required) throw new ValidationError(`${field} is required.`);
+    return undefined;
+  }
+  if (value === null && nullable && !required) return null;
+  if (typeof value !== 'string') {
+    throw new ValidationError(`${field} must be a string.`);
+  }
+  const trimmed = value.trim();
+  if (required && trimmed === '') throw new ValidationError(`${field} is required.`);
+  if (trimmed.length > MEDICINE_TEXT_LIMITS[field]) {
+    throw new ValidationError(`${field} cannot exceed ${MEDICINE_TEXT_LIMITS[field]} characters.`);
+  }
+  return trimmed || (nullable ? null : trimmed);
+};
+
+const parseBoolean = (value, field) => {
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  throw new ValidationError(`${field} must be a boolean value.`, [
+    { field, message: "Must be true or false." }
+  ]);
+};
+
+const MEDICINE_STOCK_SELECT = `
+      COALESCE(bs.available_stock, 0)::int AS available_stock,
+      fefo.earliest_batch_number,
+      TO_CHAR(fefo.earliest_expiry_date, 'YYYY-MM-DD') AS earliest_expiry_date,
+      COALESCE(bs.is_expired_hold, FALSE) AS is_expired_hold
+`;
+
+const MEDICINE_STOCK_JOINS = (businessDateParam) => `
+    LEFT JOIN LATERAL (
+      SELECT
+        COALESCE(SUM(b.current_quantity) FILTER (WHERE b.expiry_date >= $${businessDateParam}), 0)::int AS available_stock,
+        (
+          COALESCE(BOOL_OR(b.expiry_date < $${businessDateParam}), FALSE)
+          AND COALESCE(SUM(b.current_quantity) FILTER (WHERE b.expiry_date >= $${businessDateParam}), 0) = 0
+        ) AS is_expired_hold
+      FROM batches b
+      WHERE b.medicine_id = m.id
+        AND b.is_active = TRUE
+        AND b.current_quantity > 0
+    ) bs ON TRUE
+    LEFT JOIN LATERAL (
+      SELECT
+        b.batch_number AS earliest_batch_number,
+        b.expiry_date AS earliest_expiry_date
+      FROM batches b
+      WHERE b.medicine_id = m.id
+        AND b.is_active = TRUE
+        AND b.current_quantity > 0
+        AND b.expiry_date >= $${businessDateParam}
+      ORDER BY b.expiry_date ASC, b.id ASC
+      LIMIT 1
+    ) fefo ON TRUE
+`;
 
 /**
  * List and search medicines with category filtering and pagination.
@@ -16,15 +150,18 @@ const listMedicines = async (req, res) => {
     search,
     category_id,
     is_active,
-    page = 1,
-    limit = 20,
     sortBy = 'name',
     sortOrder = 'asc'
   } = req.query;
 
-  const pageNum = Math.max(1, parseInt(page, 10) || 1);
-  const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
-  const offset = (pageNum - 1) * limitNum;
+  const { pageNum, limitNum, offset } = listPagination(req.query);
+  const businessDate = getBusinessDate();
+  const categoryId = category_id !== undefined && category_id !== ''
+    ? parsePositiveId(category_id, 'category_id')
+    : undefined;
+  const activeFilter = is_active === undefined || is_active.trim().toLowerCase() === 'all'
+    ? undefined
+    : parseBoolean(is_active.trim().toLowerCase(), 'is_active');
 
   // Allowed sort columns whitelist against SQL injection
   const allowedSortCols = {
@@ -34,7 +171,9 @@ const listMedicines = async (req, res) => {
     created_at: 'm.created_at',
     id: 'm.id'
   };
-  const sortCol = allowedSortCols[sortBy] || 'm.name';
+  const sortCol = Object.prototype.hasOwnProperty.call(allowedSortCols, sortBy)
+    ? allowedSortCols[sortBy]
+    : 'm.name';
   const sortDir = sortOrder.toLowerCase() === 'desc' ? 'DESC' : 'ASC';
 
   const conditions = [];
@@ -49,17 +188,17 @@ const listMedicines = async (req, res) => {
   }
 
   // Filter: category
-  if (category_id) {
+  if (categoryId !== undefined) {
     conditions.push(`m.category_id = $${paramIdx}`);
-    params.push(parseInt(category_id, 10));
+    params.push(categoryId);
     paramIdx++;
   }
 
   // Filter: is_active (default to active medicines only unless specified)
   if (is_active !== undefined) {
-    if (is_active === 'true' || is_active === true) {
+    if (activeFilter === true) {
       conditions.push(`m.is_active = TRUE`);
-    } else if (is_active === 'false' || is_active === false) {
+    } else if (activeFilter === false) {
       conditions.push(`m.is_active = FALSE`);
     }
   } else {
@@ -80,7 +219,7 @@ const listMedicines = async (req, res) => {
 
   // Fetch paginated records with category join
   const dataQuery = `
-    SELECT 
+    SELECT
       m.id,
       m.category_id,
       c.name AS category_name,
@@ -94,16 +233,20 @@ const listMedicines = async (req, res) => {
       m.reorder_level,
       m.is_active,
       m.created_at,
-      m.updated_at
-    FROM medicines m
+      m.updated_at,
+      ${MEDICINE_STOCK_SELECT}
+    FROM (
+      SELECT m.* FROM medicines m
+      ${whereClause}
+      ORDER BY ${sortCol} ${sortDir}, m.id
+      LIMIT $${paramIdx + 1} OFFSET $${paramIdx + 2}
+    ) m
     LEFT JOIN categories c ON m.category_id = c.id
-    ${whereClause}
-    ORDER BY ${sortCol} ${sortDir}
-    LIMIT $${paramIdx} OFFSET $${paramIdx + 1}
+    ${MEDICINE_STOCK_JOINS(paramIdx)}
+    ORDER BY ${sortCol} ${sortDir}, m.id
   `;
 
-  params.push(limitNum, offset);
-  const dataResult = await db.query(dataQuery, params);
+  const dataResult = await db.query(dataQuery, [...params, businessDate, limitNum, offset]);
 
   return paginatedResponse(res, dataResult.rows, {
     page: pageNum,
@@ -119,6 +262,8 @@ const listMedicines = async (req, res) => {
  */
 const getMedicineById = async (req, res) => {
   const { id } = req.params;
+  const parsedId = parsePositiveId(id, 'id');
+  const businessDate = getBusinessDate();
 
   const queryText = `
     SELECT 
@@ -135,13 +280,15 @@ const getMedicineById = async (req, res) => {
       m.reorder_level,
       m.is_active,
       m.created_at,
-      m.updated_at
+      m.updated_at,
+      ${MEDICINE_STOCK_SELECT}
     FROM medicines m
     LEFT JOIN categories c ON m.category_id = c.id
-    WHERE m.id = $1
+    ${MEDICINE_STOCK_JOINS(1)}
+    WHERE m.id = $2
   `;
 
-  const result = await db.query(queryText, [id]);
+  const result = await db.query(queryText, [businessDate, parsedId]);
 
   if (result.rows.length === 0) {
     throw new NotFoundError(`Medicine with ID '${id}' was not found.`);
@@ -166,34 +313,24 @@ const createMedicine = async (req, res) => {
     selling_price,
     cost_price = 0.00,
     reorder_level = 10
-  } = req.body;
+  } = req.body || {};
 
-  // Validation
-  const errors = [];
-  if (!name || typeof name !== 'string' || name.trim() === '') {
-    errors.push({ field: 'name', message: 'Medicine name is required.' });
-  }
-  if (!category_id || isNaN(parseInt(category_id, 10))) {
-    errors.push({ field: 'category_id', message: 'Valid category_id is required.' });
-  }
-  if (selling_price === undefined || isNaN(parseFloat(selling_price)) || parseFloat(selling_price) < 0) {
-    errors.push({ field: 'selling_price', message: 'Selling price must be a non-negative number.' });
-  }
-  if (cost_price !== undefined && (isNaN(parseFloat(cost_price)) || parseFloat(cost_price) < 0)) {
-    errors.push({ field: 'cost_price', message: 'Cost price must be a non-negative number.' });
-  }
-  if (reorder_level !== undefined && (isNaN(parseInt(reorder_level, 10)) || parseInt(reorder_level, 10) < 0)) {
-    errors.push({ field: 'reorder_level', message: 'Reorder level must be a non-negative integer.' });
-  }
-
-  if (errors.length > 0) {
-    throw new ValidationError('Invalid medicine details provided.', errors);
-  }
+  const parsedCategoryId = parsePositiveId(category_id, 'category_id');
+  const cleanName = validateMedicineText(name, 'name', { required: true, nullable: false });
+  const cleanGenericName = validateMedicineText(generic_name, 'generic_name');
+  const cleanBrand = validateMedicineText(brand, 'brand');
+  const cleanDosageForm = dosage_form === null || (typeof dosage_form === 'string' && !dosage_form.trim())
+    ? 'Tablet'
+    : validateMedicineText(dosage_form, 'dosage_form', { nullable: false });
+  const cleanStrength = validateMedicineText(strength, 'strength');
+  const parsedSellingPrice = parseNonNegativeNumber(selling_price, 'selling_price');
+  const parsedCostPrice = parseNonNegativeNumber(cost_price, 'cost_price');
+  const parsedReorderLevel = parseNonNegativeInteger(reorder_level, 'reorder_level');
 
   // Verify category exists
-  const catCheck = await db.query('SELECT id FROM categories WHERE id = $1', [category_id]);
+  const catCheck = await db.query('SELECT id FROM categories WHERE id = $1', [parsedCategoryId]);
   if (catCheck.rows.length === 0) {
-    throw new ValidationError(`Category with ID '${category_id}' does not exist.`, [
+    throw new ValidationError(`Category with ID '${parsedCategoryId}' does not exist.`, [
       { field: 'category_id', message: 'Category not found.' }
     ]);
   }
@@ -208,15 +345,15 @@ const createMedicine = async (req, res) => {
   `;
 
   const values = [
-    parseInt(category_id, 10),
-    name.trim(),
-    generic_name ? generic_name.trim() : null,
-    brand ? brand.trim() : null,
-    dosage_form ? dosage_form.trim() : 'Tablet',
-    strength ? strength.trim() : null,
-    parseFloat(selling_price),
-    parseFloat(cost_price),
-    parseInt(reorder_level, 10)
+    parsedCategoryId,
+    cleanName,
+    cleanGenericName === undefined ? null : cleanGenericName,
+    cleanBrand === undefined ? null : cleanBrand,
+    cleanDosageForm,
+    cleanStrength === undefined ? null : cleanStrength,
+    parsedSellingPrice,
+    parsedCostPrice,
+    parsedReorderLevel
   ];
 
   const result = await db.query(queryText, values);
@@ -231,6 +368,8 @@ const createMedicine = async (req, res) => {
  */
 const updateMedicine = async (req, res) => {
   const { id } = req.params;
+  const parsedId = parsePositiveId(id, 'id');
+  const body = req.body || {};
   const {
     category_id,
     name,
@@ -242,10 +381,23 @@ const updateMedicine = async (req, res) => {
     cost_price,
     reorder_level,
     is_active
-  } = req.body;
+  } = body;
+
+  const parsedCategoryId = category_id !== undefined ? parsePositiveId(category_id, 'category_id') : undefined;
+  const cleanName = name !== undefined ? validateMedicineText(name, 'name', { required: true, nullable: false }) : undefined;
+  const cleanGenericName = generic_name !== undefined ? validateMedicineText(generic_name, 'generic_name') : undefined;
+  const cleanBrand = brand !== undefined ? validateMedicineText(brand, 'brand') : undefined;
+  const cleanDosageForm = dosage_form !== undefined && dosage_form !== null && (typeof dosage_form !== 'string' || dosage_form.trim())
+    ? validateMedicineText(dosage_form, 'dosage_form', { nullable: false })
+    : undefined;
+  const cleanStrength = strength !== undefined ? validateMedicineText(strength, 'strength') : undefined;
+  const parsedSellingPrice = selling_price !== undefined ? parseNonNegativeNumber(selling_price, 'selling_price') : undefined;
+  const parsedCostPrice = cost_price !== undefined ? parseNonNegativeNumber(cost_price, 'cost_price') : undefined;
+  const parsedReorderLevel = reorder_level !== undefined ? parseNonNegativeInteger(reorder_level, 'reorder_level') : undefined;
+  const parsedIsActive = is_active !== undefined ? parseBoolean(is_active, 'is_active') : undefined;
 
   // Check medicine exists
-  const checkRes = await db.query('SELECT * FROM medicines WHERE id = $1', [id]);
+  const checkRes = await db.query('SELECT * FROM medicines WHERE id = $1', [parsedId]);
   if (checkRes.rows.length === 0) {
     throw new NotFoundError(`Medicine with ID '${id}' was not found.`);
   }
@@ -253,17 +405,12 @@ const updateMedicine = async (req, res) => {
   const existing = checkRes.rows[0];
 
   // If category_id changed, verify it exists
-  const newCatId = category_id !== undefined ? parseInt(category_id, 10) : existing.category_id;
+  const newCatId = parsedCategoryId !== undefined ? parsedCategoryId : existing.category_id;
   if (category_id !== undefined && newCatId !== existing.category_id) {
     const catCheck = await db.query('SELECT id FROM categories WHERE id = $1', [newCatId]);
     if (catCheck.rows.length === 0) {
       throw new ValidationError(`Category with ID '${newCatId}' does not exist.`);
     }
-  }
-
-  // Validate prices if provided
-  if (selling_price !== undefined && (isNaN(parseFloat(selling_price)) || parseFloat(selling_price) < 0)) {
-    throw new ValidationError('Selling price must be a non-negative number.');
   }
 
   const queryText = `
@@ -286,16 +433,16 @@ const updateMedicine = async (req, res) => {
 
   const values = [
     newCatId,
-    name !== undefined ? name.trim() : existing.name,
-    generic_name !== undefined ? (generic_name ? generic_name.trim() : null) : existing.generic_name,
-    brand !== undefined ? (brand ? brand.trim() : null) : existing.brand,
-    dosage_form !== undefined ? (dosage_form ? dosage_form.trim() : existing.dosage_form) : existing.dosage_form,
-    strength !== undefined ? (strength ? strength.trim() : null) : existing.strength,
-    selling_price !== undefined ? parseFloat(selling_price) : existing.selling_price,
-    cost_price !== undefined ? parseFloat(cost_price) : existing.cost_price,
-    reorder_level !== undefined ? parseInt(reorder_level, 10) : existing.reorder_level,
-    is_active !== undefined ? Boolean(is_active) : existing.is_active,
-    id
+    cleanName !== undefined ? cleanName : existing.name,
+    cleanGenericName !== undefined ? cleanGenericName : existing.generic_name,
+    cleanBrand !== undefined ? cleanBrand : existing.brand,
+    cleanDosageForm !== undefined ? cleanDosageForm : existing.dosage_form,
+    cleanStrength !== undefined ? cleanStrength : existing.strength,
+    parsedSellingPrice !== undefined ? parsedSellingPrice : existing.selling_price,
+    parsedCostPrice !== undefined ? parsedCostPrice : existing.cost_price,
+    parsedReorderLevel !== undefined ? parsedReorderLevel : existing.reorder_level,
+    parsedIsActive !== undefined ? parsedIsActive : existing.is_active,
+    parsedId
   ];
 
   const result = await db.query(queryText, values);
@@ -310,13 +457,14 @@ const updateMedicine = async (req, res) => {
  */
 const deactivateMedicine = async (req, res) => {
   const { id } = req.params;
+  const parsedId = parsePositiveId(id, 'id');
 
   const result = await db.query(
     `UPDATE medicines
      SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP
      WHERE id = $1
      RETURNING id, name, is_active, updated_at`,
-    [id]
+    [parsedId]
   );
 
   if (result.rows.length === 0) {

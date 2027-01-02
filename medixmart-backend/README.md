@@ -98,12 +98,55 @@ npm install
   ```
 
 ### 3.5 Running Tests
-Execute the automated integration test suite:
+Run the standalone unit tests without PostgreSQL:
 ```bash
-npm test
+npm run test:unit
 ```
 
 ---
+
+### Guarded PostgreSQL integration tests
+
+The guarded suite includes the timezone pool, reports, customer birthday and supplier/batch scripts. The POS credit suite requires a separate empty, migrated database. Keep the POS flag unset for ordinary integration runs. When explicitly enabled in the guarded runner it runs first and still enforces its own name and empty-table checks. In a clean shell with the integration variables unset, follow [Member 4's database setup](../docs/testing/member-4-credit-repayment.md) and run `npm run test:pos-credit` with `POS_CREDIT_TEST=1`. The standalone reports and birthday scripts retain their documented temporary-table workflows.
+
+`npm test` runs the unit scripts followed by the guarded integration suite. Use `npm run test:unit` for database-independent checks. Run `npm run test:integration` only against a fresh disposable PostgreSQL database. The suite initializes schema, writes fixtures and runs global alert operations. Never use a shared, development or production database.
+
+The runner requires `INTEGRATION_TEST_OPT_IN=1` and all six dedicated database settings below. It checks that the configured and approved names match and verifies `current_database()` before starting tests. Integration connections never fall back to ordinary `DB_*` settings. The application environment validator still requires the normal `.env` variables and `JWT_SECRET`.
+
+On Windows, with PostgreSQL command-line tools on PATH, create a new dedicated role and database. These commands prompt for passwords. Choose new names if either already exists and stop if creation fails.
+
+```powershell
+createuser -h 127.0.0.1 -p 5432 -U postgres -W --no-superuser --no-createdb --no-createrole --pwprompt medixmart_it_user
+if ($LASTEXITCODE -ne 0) { throw 'Role creation failed' }
+createdb -h 127.0.0.1 -p 5432 -U postgres -W --template=template0 --owner=medixmart_it_user medixmart_pr37_it
+if ($LASTEXITCODE -ne 0) { throw 'Database creation failed' }
+```
+
+In the backend directory, configure the dedicated connection in the current PowerShell session. Enter the dedicated role password when prompted. Keep passwords out of source control and command history.
+
+```powershell
+$env:INTEGRATION_TEST_DB_HOST = '127.0.0.1'
+$env:INTEGRATION_TEST_DB_PORT = '5432'
+$env:INTEGRATION_TEST_DB_NAME = 'medixmart_pr37_it'
+$env:INTEGRATION_TEST_DB_USER = 'medixmart_it_user'
+$env:INTEGRATION_TEST_APPROVED_DB_NAME = 'medixmart_pr37_it'
+$secret = Read-Host 'Dedicated integration role password' -AsSecureString
+$env:INTEGRATION_TEST_DB_PASSWORD = [System.Net.NetworkCredential]::new('', $secret).Password
+```
+
+After confirming the database is disposable, explicitly opt in and run the suite.
+
+```powershell
+$env:INTEGRATION_TEST_OPT_IN = '1'
+npm run test:integration
+```
+
+Remove the integration settings from the shell when finished.
+
+```powershell
+Remove-Item Env:INTEGRATION_TEST_OPT_IN, Env:INTEGRATION_TEST_DB_HOST, Env:INTEGRATION_TEST_DB_PORT, Env:INTEGRATION_TEST_DB_NAME, Env:INTEGRATION_TEST_DB_USER, Env:INTEGRATION_TEST_DB_PASSWORD, Env:INTEGRATION_TEST_APPROVED_DB_NAME
+Remove-Variable secret
+```
 
 ## 4. Health Check & Verification
 

@@ -6,8 +6,10 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
+    "test": "npm run test:unit && npm run test:integration",
     "test:pos-credit": "node --test tests/integration/customer_credit_checkout.test.js",
-    "test": "node tests/integration/run_health_test.js && node tests/integration/run_auth_test.js && node tests/integration/run_rbac_test.js && node tests/integration/run_error_test.js && node tests/integration/run_inventory_test.js && node tests/integration/run_security_lifecycle_test.js && node tests/integration/run_connectivity_test.js && node tests/integration/run_schema_harmonization_test.js && node tests/integration/run_expiry_engine_test.js && node tests/integration/run_expiry_job_test.js && node tests/integration/run_sale_concurrency_test.js && node tests/integration/run_low_stock_alert_test.js && node tests/integration/run_jobs_observability_test.js && node tests/integration/run_admin_api_test.js && node tests/integration/run_hardening_tuning_test.js"
+    "test:unit": "node --test tests/unit/customer-credit.test.js tests/unit/customer.controller.test.js tests/unit/report_routes.test.js && node tests/unit/run_alert_service_validation_test.js && node tests/unit/run_batch_date_format_test.js && node tests/unit/run_business_date_test.js && node tests/unit/run_controller_validation_test.js && node tests/unit/run_medicine_stock_hold_test.js && node tests/unit/run_sale_business_date_test.js && node tests/unit/run_supplier_validation_sort_test.js",
+    "test:integration": "node tests/integration/runIntegrationSuite.js"
   },
   "keywords": [
     "medixmart",

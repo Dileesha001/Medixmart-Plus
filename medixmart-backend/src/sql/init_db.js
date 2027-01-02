@@ -7,6 +7,8 @@ const path = require('path');
 const db = require('../config/db');
 
 const applySchema = async () => {
+  if (db.integrationTest.enabled) await db.verifyIntegrationDatabase();
+
   const sqlDir = __dirname;
   const files = fs
     .readdirSync(sqlDir)
@@ -29,11 +31,10 @@ if (require.main === module) {
       process.exit(0);
     })
     .catch(async (err) => {
-      console.error('[DB ERROR] Failed to apply schema:', err);
+      console.error('[DB ERROR] Failed to apply schema:', err.message);
       await db.closePool();
       process.exit(1);
     });
 }
 
 module.exports = applySchema;
-
