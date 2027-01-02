@@ -13,6 +13,5 @@ CREATE TABLE IF NOT EXISTS users (
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- Index for fast user lookup during authentication
-CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
+-- Note: UNIQUE constraint on users(username) already creates a B-tree index (users_username_key).
 

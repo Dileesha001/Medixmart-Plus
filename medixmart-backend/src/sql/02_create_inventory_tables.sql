@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS categories (
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS idx_categories_name ON categories(name);
+-- Note: UNIQUE constraint on categories(name) already creates a B-tree index (categories_name_key).
 
 -- 2. Medicines Table
 CREATE TABLE IF NOT EXISTS medicines (

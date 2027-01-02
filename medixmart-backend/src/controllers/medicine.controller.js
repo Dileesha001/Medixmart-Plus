@@ -69,16 +69,13 @@ const listMedicines = async (req, res) => {
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
-  // Count total matching records
+  // Count total matching records and fetch paginated page concurrently
   const countQuery = `
     SELECT COUNT(*) AS total
     FROM medicines m
     ${whereClause}
   `;
-  const countResult = await db.query(countQuery, params);
-  const totalRecords = parseInt(countResult.rows[0].total, 10);
 
-  // Fetch paginated records with category join
   const dataQuery = `
     SELECT 
       m.id,
@@ -102,8 +99,11 @@ const listMedicines = async (req, res) => {
     LIMIT $${paramIdx} OFFSET $${paramIdx + 1}
   `;
 
-  params.push(limitNum, offset);
-  const dataResult = await db.query(dataQuery, params);
+  const [countResult, dataResult] = await Promise.all([
+    db.query(countQuery, params),
+    db.query(dataQuery, [...params, limitNum, offset])
+  ]);
+  const totalRecords = parseInt(countResult.rows[0].total, 10);
 
   return paginatedResponse(res, dataResult.rows, {
     page: pageNum,
